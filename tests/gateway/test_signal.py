@@ -978,6 +978,77 @@ class TestSignalRecipientResolution:
 
 
 # ---------------------------------------------------------------------------
+# send() chunking (splits_long_messages)
+# ---------------------------------------------------------------------------
+
+class TestSignalSendChunking:
+
+    @pytest.mark.asyncio
+    async def test_short_message_sends_single_rpc(self, monkeypatch):
+        adapter = _make_signal_adapter(monkeypatch)
+        adapter._stop_typing_indicator = AsyncMock()
+        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
+        adapter._rpc = mock_rpc
+
+        result = await adapter.send(chat_id="group:gAAAAA", content="hello")
+
+        assert result.success is True
+        sends = [c for c in captured if c["method"] == "send"]
+        assert len(sends) == 1
+        assert sends[0]["params"]["message"] == "hello"
+        assert sends[0]["params"]["groupId"] == "gAAAAA"
+
+    @pytest.mark.asyncio
+    async def test_long_message_splits_into_multiple_rpcs(self, monkeypatch):
+        from gateway.platforms.signal import MAX_MESSAGE_LENGTH
+        adapter = _make_signal_adapter(monkeypatch)
+        adapter._stop_typing_indicator = AsyncMock()
+        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
+        adapter._rpc = mock_rpc
+
+        body = "📰 " + ("ligne de contenu " * 700)  # ~12.6K chars
+        assert len(body) > MAX_MESSAGE_LENGTH
+
+        result = await adapter.send(chat_id="group:gAAAAA", content=body)
+
+        assert result.success is True
+        sends = [c for c in captured if c["method"] == "send"]
+        assert len(sends) > 1
+        for c in sends:
+            assert len(c["params"]["message"]) <= MAX_MESSAGE_LENGTH
+        # Every chunk ends with a "(i/N)" indicator; stripping them must
+        # rebuild the original body with no content loss.  truncate_message
+        # splits at whitespace and normalizes the split-point separator, so
+        # compare whitespace-insensitively.
+        import re
+        joined = "".join(
+            re.sub(r" \(\d+/\d+\)$", "", c["params"]["message"])
+            for c in sends
+        )
+        assert re.sub(r"\s+", "", joined) == re.sub(r"\s+", "", body)
+
+    @pytest.mark.asyncio
+    async def test_chunk_failure_aborts_remaining_chunks(self, monkeypatch):
+        adapter = _make_signal_adapter(monkeypatch)
+        adapter._stop_typing_indicator = AsyncMock()
+        calls = []
+
+        async def mock_rpc(method, params, rpc_id=None, **kwargs):
+            calls.append(dict(params))
+            if len(calls) == 1:
+                return None  # signal-cli JSON-RPC error → _rpc returns None
+            return {"timestamp": 1}
+
+        adapter._rpc = mock_rpc
+        body = "ligne de contenu " * 700  # ~12.6K chars → multiple chunks
+
+        result = await adapter.send(chat_id="group:gAAAAA", content=body)
+
+        assert result.success is False
+        assert len(calls) == 1  # second chunk never attempted
+
+
+# ---------------------------------------------------------------------------
 # send_voice method (#5105)
 # ---------------------------------------------------------------------------
 

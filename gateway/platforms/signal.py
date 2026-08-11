@@ -287,6 +287,11 @@ class SignalAdapter(BasePlatformAdapter):
     # so streaming suppresses the visible cursor instead of leaving a stale tofu
     # square behind in chat clients when edit attempts fail.
     SUPPORTS_MESSAGE_EDITING = False
+    # send() chunks via truncate_message(MAX_MESSAGE_LENGTH).  Lets the
+    # delivery router (gateway/delivery.py) skip gateway-level truncation and
+    # deliver full cron output / long responses as multiple messages instead
+    # of cutting them at MAX_PLATFORM_OUTPUT (4000 chars).
+    splits_long_messages = True
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.SIGNAL)
@@ -1267,14 +1272,44 @@ class SignalAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
-        """Send a text message with native Signal formatting."""
+        """Send a text message with native Signal formatting.
+
+        Content longer than ``MAX_MESSAGE_LENGTH`` is split into multiple
+        sequential messages via ``truncate_message()`` (with ``(1/2)``-style
+        indicators).  Only the first chunk carries the rich text styles —
+        signal-cli style offsets are relative to a single message body, so
+        reusing them on later chunks would misapply formatting.
+        """
         await self._stop_typing_indicator(chat_id)
 
         plain_text, text_styles = self._markdown_to_signal(content)
+        chunks = self.truncate_message(plain_text, MAX_MESSAGE_LENGTH)
 
+        last_result: Optional[SendResult] = None
+        for index, chunk in enumerate(chunks, start=1):
+            chunk_styles = text_styles if index == 1 else None
+            last_result = await self._send_text_chunk(
+                chat_id, chunk, chunk_styles
+            )
+            if last_result is None or not last_result.success:
+                return last_result or SendResult(
+                    success=False, error="RPC send failed"
+                )
+        # truncate_message() always returns at least one chunk, so the loop
+        # body ran at least once and returned on the first failure.
+        assert last_result is not None
+        return last_result
+
+    async def _send_text_chunk(
+        self,
+        chat_id: str,
+        message: str,
+        text_styles: Optional[list] = None,
+    ) -> SendResult:
+        """Send one text message via the signal-cli ``send`` RPC."""
         params: Dict[str, Any] = {
             "account": self.account,
-            "message": plain_text,
+            "message": message,
         }
 
         if text_styles:
@@ -1288,7 +1323,10 @@ class SignalAdapter(BasePlatformAdapter):
         else:
             params["recipient"] = [await self._resolve_recipient(chat_id)]
 
-        logger.info("[Signal] Sending response (%d chars) to %s", len(plain_text), chat_id)
+        logger.info(
+            "[Signal] Sending response (%d chars) to %s",
+            len(message), chat_id,
+        )
         result = await self._rpc("send", params)
 
         if result is not None:
