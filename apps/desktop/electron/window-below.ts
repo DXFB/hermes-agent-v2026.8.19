@@ -130,6 +130,44 @@ type GetWindowsModule = {
 
 let getWindowsModule: Promise<GetWindowsModule | null> | null = null
 
+/**
+ * Why enumeration last came up empty, in the enumerator's own words.
+ *
+ * Every way this can fail used to be swallowed by a bare `catch` and reported
+ * as the same generic "Could not enumerate windows on this system." — which is
+ * indistinguishable from a platform that genuinely cannot answer, and sends
+ * anyone debugging it looking at permissions when the real fault was an exec
+ * that never got off the ground. The reason is appended to the error the tool
+ * returns, so it reaches the agent transcript (and `agent.log` on whichever
+ * host runs the backend) without needing the desktop's own log.
+ *
+ * Set once per cause and never cleared: the module import is memoized, so an
+ * import-time failure is permanent for the process and must survive to be
+ * reported on every later call.
+ */
+let lastEnumerationFailure: string | null = null
+
+const describe = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error)
+  const code = (error as { code?: string } | null)?.code
+
+  return code ? `${code}: ${message}` : message
+}
+
+const noteEnumerationFailure = (reason: string): void => {
+  lastEnumerationFailure = reason
+  console.warn(`[window-below] ${reason}`)
+}
+
+/**
+ * Redirect a resolved module specifier out of `app.asar` so its files exist on
+ * the real filesystem. `/app.asar/` only ever appears as a complete path
+ * segment in a packaged build (electron-builder names the archive exactly
+ * that), so in dev — where nothing is archived — this is a no-op.
+ */
+export const resolveOutsideAsar = (specifier: string): string =>
+  specifier.replace('/app.asar/', '/app.asar.unpacked/')
+
 const loadGetWindows = (): Promise<GetWindowsModule | null> => {
   // get-windows is an optionalDependency: `npm ci` can skip it when its native
   // install fails, including Linux and Windows ARM64 where 9.3.0 has no
@@ -137,29 +175,58 @@ const loadGetWindows = (): Promise<GetWindowsModule | null> => {
   // so the lazy import resolves to null instead of rejecting; enumeration then
   // degrades to the failure note instead of an uncaught error.
   //
-  // The STAGED copy is tried first, and it is not a dev-only nicety.
+  // The staged copy is tried first, and it is not a dev-only nicety.
   // `import('get-windows')` resolves out of node_modules, whose lib/windows.js
   // locates its binding through `preGyp.find()` — by HOST platform. When the
   // tree was installed on a different OS than Electron is running on (a
   // WSL-hosted dev run driving a win32 Electron is the everyday case here),
   // pre-gyp picks the host's slot, ignores the win32 binding sitting beside it,
-  // and upstream's fail-soft path hands back no-op stubs. Enumeration then
-  // reports "unavailable" on a machine that answers perfectly well, which is
-  // what silently disabled both read_window_below and the HUD's game overlay.
-  // scripts/stage-native-deps.mjs writes a staged lib/windows.js that requires
-  // the binding directly, so it is the more reliable of the two everywhere.
+  // and upstream's fail-soft path hands back no-op stubs.
+  //
+  // Both specifiers are redirected out of app.asar in a packaged build.
+  // get-windows does its real work by exec'ing a helper binary whose path it
+  // derives from its own module URL, so a module imported through an
+  // `/app.asar/` path derives an in-archive helper path and the spawn fails
+  // ENOTDIR — the kernel sees app.asar as a file. Electron rewrites asar paths
+  // for child_process only once that module has been pulled through the CJS
+  // loader, which this ESM main process never does (every import here is
+  // `from 'node:child_process'`). Pointing the import at the unpacked copy
+  // gives get-windows a real path to derive from. Outside a packaged build the
+  // specifier has no /app.asar/ segment and the replace is a no-op.
   getWindowsModule ??= (async () => {
-    const staged = path.join(app.getAppPath(), 'dist', 'node_modules', 'get-windows', 'index.js')
+    const staged = resolveOutsideAsar(
+      path.join(app.getAppPath(), 'dist', 'node_modules', 'get-windows', 'index.js')
+    )
 
     if (fs.existsSync(staged)) {
-      const mod = await import(pathToFileURL(staged).href).catch(() => null)
+      const mod = await import(pathToFileURL(staged).href).catch(error => {
+        noteEnumerationFailure(`import('${staged}') threw ${describe(error)}`)
+
+        return null
+      })
 
       if (mod) {
         return mod as GetWindowsModule
       }
     }
 
-    return import('get-windows').catch(() => null)
+    let specifier
+
+    try {
+      specifier = resolveOutsideAsar(import.meta.resolve('get-windows'))
+    } catch (error) {
+      noteEnumerationFailure(`import.meta.resolve('get-windows') threw ${describe(error)}`)
+
+      return null
+    }
+
+    try {
+      return await import(specifier)
+    } catch (error) {
+      noteEnumerationFailure(`import('${specifier}') threw ${describe(error)}`)
+
+      return null
+    }
   })()
 
   return getWindowsModule
@@ -190,11 +257,15 @@ async function enumerateViaGetWindows(titlesAvailable: boolean): Promise<Enumera
         ? { accessibilityPermission: false, screenRecordingPermission: titlesAvailable }
         : undefined
     )
-  } catch {
+  } catch (error) {
+    noteEnumerationFailure(`openWindows() threw ${describe(error)}`)
+
     return null
   }
 
   if (!Array.isArray(raw)) {
+    noteEnumerationFailure(`openWindows() returned ${typeof raw}, expected an array`)
+
     return null
   }
 
@@ -244,7 +315,9 @@ export async function readWindowBelow(
 
   if (!windows) {
     return {
-      error: enumerationFailureNote(process.platform, process.env),
+      error: lastEnumerationFailure
+        ? `${enumerationFailureNote(process.platform, process.env)} (${lastEnumerationFailure})`
+        : enumerationFailureNote(process.platform, process.env),
       platform: process.platform
     }
   }
