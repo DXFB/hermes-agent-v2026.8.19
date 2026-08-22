@@ -32,6 +32,7 @@ import {
 } from '@/store/gateway'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $gatewaySwitching, wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
+import { loadPoolLimits } from '@/store/pool-limits'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -698,6 +699,10 @@ export function useGatewayBoot({
 
     window.addEventListener('online', onOnline)
     document.addEventListener('visibilitychange', onVisible)
+
+    // Pool limits are main-process state; mirror them once for the Settings
+    // rows and prewarmProfileBackend's saturation guard.
+    void loadPoolLimits()
 
     // Keep live pool backends alive while this window is open (the main process
     // can't observe the direct renderer↔backend WS). No-op for the primary.
