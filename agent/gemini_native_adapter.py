@@ -360,6 +360,21 @@ def _translate_tool_call_to_gemini(
     return part
 
 
+def _strip_nulls(value):
+    """Recursively drop ``None`` values from parsed tool-result payloads.
+
+    The Foundry google-proxy rejects any ``null`` inside
+    ``functionResponse.response`` with an opaque HTTP 422 (native Google AI
+    Studio tolerates it) — e.g. terminal's ``"error": null``. Verified live
+    against the proxy (session 20260613_214056_c75da3).
+    """
+    if isinstance(value, dict):
+        return {k: _strip_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_strip_nulls(v) for v in value if v is not None]
+    return value
+
+
 def _translate_tool_result_to_gemini(
     message: Dict[str, Any],
     tool_name_by_call_id: Optional[Dict[str, str]] = None,
@@ -383,6 +398,7 @@ def _translate_tool_result_to_gemini(
     except json.JSONDecodeError:
         parsed = None
     response = parsed if isinstance(parsed, dict) else {"output": content}
+    response = _strip_nulls(response)
     function_response: Dict[str, Any] = {
         "name": name,
         "response": response,
