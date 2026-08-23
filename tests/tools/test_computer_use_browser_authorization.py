@@ -605,6 +605,198 @@ def test_unrestricted_daemon_rejects_a_missing_manifest_path(tmp_path):
         )
 
 
+# ── mid-session grant changes cannot reach the running driver (#93068) ───
+
+
+def _bare_backend(
+    monkeypatch,
+    *,
+    bound_grant: bool,
+    grant_now: bool,
+    route_result: Dict[str, Any],
+) -> cb.CuaDriverBackend:
+    """A backend created before the grant was enabled, with a consent-refusing route."""
+    backend = cb.CuaDriverBackend.__new__(cb.CuaDriverBackend)
+    backend.permission_mode = "standard"
+    backend._grant_existing_profile_at_bind = bound_grant
+    monkeypatch.setattr(cb, "_cua_grant_existing_profile", lambda: grant_now)
+
+    class _Route:
+        def prepare(self, **kwargs: Any) -> Dict[str, Any]:
+            return dict(route_result)
+
+        def observe(self, **kwargs: Any) -> Dict[str, Any]:
+            return dict(route_result)
+
+    monkeypatch.setattr(cb.CuaDriverBackend, "_browser_route", lambda self: _Route())
+    return backend
+
+
+_CONSENT_REFUSAL = {
+    "status": "refused",
+    "code": "browser_consent_required",
+    "message": "existing-profile attach needs Chrome remote-debugging consent",
+}
+
+
+def test_mid_session_grant_enablement_reports_rebind_on_prepare(monkeypatch):
+    """#93068: a grant enabled after backend bind can never reach the running driver.
+
+    The driver keeps refusing with consent codes because it was launched
+    without ``--grant existing-profile``; the refusal must state the one
+    action that helps (rebind/restart) instead of implying another Chrome
+    consent prompt will.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert "session" in result["message"].lower()
+    assert "restart" in result["message"].lower()
+    assert result["driver_refusal"]["code"] == "browser_consent_required"
+
+
+def test_mid_session_grant_enablement_reports_rebind_on_state_bind(monkeypatch):
+    """The exact-bind read path (#93068 step 4) gets the same blocker."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_state(pid=101, window_id=202)
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert result["driver_refusal"]["code"] == "browser_consent_required"
+
+
+def test_consent_refusal_passes_through_when_grant_bound_at_start(monkeypatch):
+    """Grant in force since launch: the driver's consent flow is legitimate.
+
+    Accepting the Chrome consent sheet is the correct next step, so the
+    driver's refusal passes through untouched.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=True,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_consent_refusal_passes_through_when_grant_still_off(monkeypatch):
+    """No grant anywhere: the host floor refusal is the truthful answer."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=False,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_stale_grant_rewrite_is_scoped_to_existing_profile(monkeypatch):
+    """An isolated launch must never be rewritten into profile-grant advice."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, profile_mode="isolated_new", allow_launch=True
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_consent_refusal_without_consent_code_passes_through(monkeypatch):
+    """Non-consent refusals (target errors, setup) are never rewritten."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result={
+            "status": "refused",
+            "code": "browser_exact_target_required",
+            "message": "exact pid and window_id pair required",
+        },
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_exact_target_required"
+    assert "grant_stale" not in result
+
+
+def test_not_granted_refusal_names_the_rebind_action():
+    """The host-side floor itself must state the immutability contract.
+
+    ``hermes config set computer_use.grant_existing_profile true`` reports
+    success, but the running session keeps its launch-time grant — the
+    refusal that follows must say so instead of sending the user back to
+    the same key.
+    """
+    driver = _PrepareDriver()
+    result = _route(driver).prepare(
+        pid=101,
+        window_id=202,
+        profile_mode="existing_profile",
+    )
+
+    assert result["code"] == "browser_existing_profile_not_granted"
+    assert "computer_use.grant_existing_profile" in result["message"]
+    assert "session" in result["message"].lower()
+
+
+def test_browser_harness_recommendation_annotated_with_its_location(monkeypatch):
+    """#93068: recovery guidance must not name a helper absent from PATH.
+
+    ``browser-harness`` ships inside the cua-driver install; the passthrough
+    says where it lives instead of implying a bare command exists.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=True,
+        grant_now=True,
+        route_result={
+            "status": "refused",
+            "code": "browser_consent_required",
+            "message": "Run browser-harness mac-approve to approve the consent.",
+        },
+    )
+
+    result = backend.typed_browser_state(pid=101, window_id=202)
+
+    assert result["code"] == "browser_consent_required"
+    assert "browser-harness" in result["message"]
+    assert "cua-driver" in result["message"]
+    assert "PATH" in result["message"]
+
+
 def test_bounded_still_requires_a_manifest():
     with pytest.raises(ValueError, match="requires computer_use.capability_manifest"):
         _EmbeddedCuaDaemon("cua-driver", "bounded")
