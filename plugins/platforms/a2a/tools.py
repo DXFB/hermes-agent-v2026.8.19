@@ -363,6 +363,8 @@ def a2a_call(args: dict, **_: Any) -> str:
 
     ``agent`` is a configured peer name (from ``a2a_agents``) or a direct URL.
     ``context_id`` continues a prior exchange (multi-turn) when provided.
+    When ``context_id`` is a fan-out child context, only the owning peer may
+    continue it — a different peer attempting to use it is rejected.
     """
     # Accept common aliases models reach for (observed live: 'agent_name').
     agent = str(args.get("agent") or args.get("agent_name") or args.get("name") or "").strip()
@@ -377,6 +379,22 @@ def a2a_call(args: dict, **_: Any) -> str:
             f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in "
             f"config.yaml or pass a full http(s):// URL."
         )
+
+    # Conflict rejection: if context_id is a fan-out child, only the
+    # owning peer may continue it. Prevents a different peer from
+    # silently hijacking a child branch.
+    if context_id:
+        try:
+            from .adapter import A2AAdapter
+            claiming_peer = A2AAdapter._reject_child_reuse(context_id, agent)
+            if claiming_peer:
+                return (
+                    f"Error: context '{context_id}' is owned by peer "
+                    f"'{claiming_peer}', not '{agent}'. Use the owning peer "
+                    f"to continue this fan-out child context."
+                )
+        except Exception:
+            pass
 
     try:
         reply, reply_ctx, state = _send_task(agent, peer, message, context_id)
@@ -481,8 +499,8 @@ def _match_peers_by_capability(capability: str) -> list[tuple[str, dict]]:
     return matches
 
 
-def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "") -> tuple[str, str]:
-    """Call a single peer synchronously. Returns (agent_name, reply_text)."""
+def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "") -> tuple[str, str, str]:
+    """Call a single peer synchronously. Returns (agent_name, reply_text, child_context_id)."""
     try:
         peer = {
             "url": peer_entry.get("url", ""),
@@ -490,9 +508,9 @@ def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id:
             "timeout": int(peer_entry.get("timeout", _DEFAULT_TIMEOUT)),
         }
         reply, _ctx, _state = _send_task(agent_name, peer, message, context_id)
-        return (agent_name, reply or "(no reply)")
+        return (agent_name, reply or "(no reply)", _ctx)
     except Exception as e:
-        return (agent_name, f"Error: {e}")
+        return (agent_name, f"Error: {e}", "")
 
 
 def a2a_orchestrate(args: dict, **_: Any) -> str:
@@ -513,6 +531,11 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
         coder:
           url: "http://localhost:9992"
           capabilities: [code, debug]
+
+    Returns a machine-readable ``## Peer Mapping`` section with the
+    parent_context_id and peer→child_context_id mapping so callers can
+    resume a specific child branch with
+    ``a2a_call(agent=peer, context_id=child_context_id)``.
     """
     capability = str(args.get("capability") or "").strip()
     message = str(args.get("message") or args.get("task") or "").strip()
@@ -531,55 +554,101 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
     if mode not in ("all", "first", "best"):
         mode = "all"
 
-    # Fan-out — each peer gets its own distinct child context ID so
-    # concurrent peers cannot overwrite one context-to-peer or
-    # context-to-origin owner.  The caller's ``context_id`` is a
-    # parent/correlation context only and is NOT reused as the
-    # peer-owned conversation context.
-    results: list[tuple[str, str]] = []
+    # Generate a parent context_id for this fan-out operation.
+    parent_ctx = context_id or protocol.new_context_id()
+
+    # Register the origin session for the parent context so child callbacks
+    # can trace back to the originating Hermes session.
+    origin: dict = {}
+    try:
+        origin = _current_origin_session()
+        if origin:
+            from .adapter import A2AAdapter
+            A2AAdapter._register_context_session(parent_ctx, origin)
+    except Exception:
+        logger.debug("A2A: could not register fan-out origin session for %s", parent_ctx, exc_info=True)
+
+    # Fan-out: each peer gets a distinct child context_id.
+    results: list[tuple[str, str, str]] = []  # (name, reply, child_ctx)
     with ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS)) as pool:
-        futures = {
-            pool.submit(_call_peer_sync, name, entry, message, protocol.new_context_id()): name
-            for name, entry in matches
-        }
+        futures = {}
+        for name, entry in matches:
+            child_ctx = protocol.new_context_id()
+            # Register each child context with the origin session so a late
+            # callback on the child wakes the original parent session.
+            try:
+                if origin:
+                    from .adapter import A2AAdapter
+                    A2AAdapter._register_context_session(child_ctx, origin)
+            except Exception:
+                logger.debug("A2A: could not register child context session for %s", child_ctx, exc_info=True)
+            futures[pool.submit(_call_peer_sync, name, entry, message, child_ctx)] = name
+
         for fut in as_completed(futures):
             name = futures[fut]
             try:
-                results.append(fut.result())
-                if mode == "first" and not results[-1][1].startswith("Error:"):
+                result = fut.result()
+                results.append(result)
+                if mode == "first" and not result[1].startswith("Error:"):
                     # Got a good reply; cancel peers that haven't started yet.
                     for f in futures:
                         f.cancel()
                     break
             except Exception as e:
-                results.append((name, f"Error: {e}"))
+                results.append((name, f"Error: {e}", ""))
 
     # Sort results by peer name for deterministic output
     results.sort(key=lambda r: r[0])
-    successes = [(name, reply) for name, reply in results if not reply.startswith("Error:")]
+
+    # Build the peer→child-context mapping from the results.
+    peer_children: dict[str, str] = {}
+    for name, _reply, child_ctx in results:
+        if child_ctx:
+            peer_children[name] = child_ctx
+
+    # Register the fan-out children map for persistence and callback routing.
+    if peer_children:
+        try:
+            from .adapter import A2AAdapter
+            A2AAdapter._register_fanout_children(parent_ctx, peer_children)
+        except Exception:
+            logger.debug("A2A: could not register fan-out children for %s", parent_ctx, exc_info=True)
+
+    successes = [(name, reply) for name, reply, _ in results if not reply.startswith("Error:")]
 
     def _all_failed() -> str:
         lines = ["All peers failed:"]
-        for name, reply in results:
+        for name, reply, _ in results:
             lines.append(f"  {name}: {reply}")
         return "\n".join(lines)
 
+    # Build the machine-readable mapping section.
+    mapping_lines = [
+        "",
+        "## Peer Mapping",
+        f"parent_context_id: {parent_ctx}",
+        "peer_to_child:",
+    ]
+    for name, _reply, child_ctx in results:
+        mapping_lines.append(f"  {name}: {child_ctx or '(error)'}")
+    mapping_section = "\n".join(mapping_lines)
+
     if mode == "best":
         if not successes:
-            return _all_failed()
+            return _all_failed() + mapping_section
         best = max(successes, key=lambda r: len(r[1]))
-        return f"[best: {best[0]}]\n{best[1]}"
+        return f"[best: {best[0]}]\n{best[1]}" + mapping_section
     elif mode == "first":
         if not successes:
-            return _all_failed()
+            return _all_failed() + mapping_section
         name, reply = successes[0]
-        return f"[first: {name}]\n{reply}"
+        return f"[first: {name}]\n{reply}" + mapping_section
     else:  # mode == "all"
         lines = [f"Orchestrated '{capability}' to {len(matches)} peer(s):"]
-        for name, reply in results:
+        for name, reply, _ in results:
             lines.append(f"\n--- {name} ---")
             lines.append(reply)
-        return "\n".join(lines)
+        return "\n".join(lines) + mapping_section
 
 
 # --------------------------------------------------------------------------

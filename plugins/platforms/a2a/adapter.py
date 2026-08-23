@@ -240,6 +240,73 @@ _CONTEXT_PEERS_FILE = "a2a_context_peers.json"
 # (a context born before a restart must still wake its session afterwards).
 _CONTEXT_SESSIONS_FILE = "a2a_context_sessions.json"
 
+# ── Fan-out children persistence ───────────────────────────────────────
+# a2a_orchestrate fans out to N peers, each receiving a distinct child
+# context_id. The parent→children map lets callers resume a specific
+# child branch with a2a_call(context_id=child_context_id) and traces
+# late callbacks back to the originating Hermes session. Persisted so
+# the mapping survives restarts (same write-through pattern as peers
+# and sessions).
+_FANOUT_CHILDREN_FILE = "a2a_fanout_children.json"
+
+
+def _fanout_children_path() -> Path:
+    try:
+        from hermes_constants import get_hermes_home
+        base = Path(get_hermes_home())
+    except Exception:
+        base = Path(os.path.expanduser("~/.hermes"))
+    return base / _FANOUT_CHILDREN_FILE
+
+
+def _persist_fanout_children(data: dict) -> None:
+    """Best-effort write-through of the fan-out children map (atomic).
+
+    Uses a unique temp file in the same directory (not a fixed .tmp suffix)
+    so concurrent writers never collide on the same temp path.  chmod 0o600
+    before the atomic replace so the final path never inherits a permissive
+    umask.  Caller is responsible for holding _file_lock on the path when
+    performing a load→merge→write transaction.
+    """
+    try:
+        path = _fanout_children_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            suffix=".tmp", prefix="a2a_fanout_", dir=str(path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, str(path))
+        except BaseException:
+            # Clean up the temp file on any failure (including KeyboardInterrupt)
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        logger.debug("A2A: could not persist fan-out children", exc_info=True)
+
+
+def _load_fanout_children() -> dict:
+    """Load the persisted fan-out children map (empty dict on any failure)."""
+    try:
+        path = _fanout_children_path()
+        if not path.exists():
+            return {}
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        logger.debug("A2A: could not load persisted fan-out children", exc_info=True)
+    return {}
+
 
 def _reset_worker_session_vars() -> None:
     """Reset session-context vars bound on an HTTP worker thread.
@@ -939,6 +1006,13 @@ class A2AAdapter(BasePlatformAdapter):
         self._context_sessions: Dict[str, dict] = {}
         self._context_sessions_lock = threading.Lock()
 
+        # Fan-out children: parent_context_id → {peer_name: child_context_id}
+        # Recorded by a2a_orchestrate so callers can resume a specific
+        # child branch with a2a_call(context_id=child_context_id), and
+        # late callbacks trace back to the originating session.
+        self._fanout_children: Dict[str, Dict[str, str]] = {}
+        self._fanout_children_lock = threading.Lock()
+
         # Short-window inbound dedupe: (contextId, messageId) → first
         # arrival time. The same wire message must not be dispatched twice
         # (duplicate handoffs were observed in testing, and the push+retry
@@ -1238,6 +1312,96 @@ class A2AAdapter(BasePlatformAdapter):
         """
         return True
 
+    # ── Fan-out children registration ────────────────────────────────────
+
+    @classmethod
+    def _register_fanout_children(
+        cls, parent_context_id: str, peer_children: Dict[str, str],
+        origin: Optional[dict] = None,
+    ) -> None:
+        """Record a fan-out operation: parent → {peer: child_context_id}.
+
+        Called by ``a2a_orchestrate`` after each child context is created.
+        Persists so the mapping survives restarts.
+        ``origin`` is the originating session dict — each child context
+        is registered with the same origin so a late callback wakes the
+        original session.
+        """
+        if not parent_context_id or not peer_children:
+            return
+        with _ADAPTERS_GUARD:
+            refs = list(_ADAPTERS.values())
+        for ref in refs:
+            adapter = ref()
+            if adapter is None:
+                continue
+            with adapter._fanout_children_lock:
+                adapter._fanout_children[parent_context_id] = dict(peer_children)
+        # Persist to disk for restart recovery.
+        with _file_lock(_fanout_children_path().with_suffix(".lock")):
+            disk = _load_fanout_children()
+            disk[parent_context_id] = dict(peer_children)
+            _persist_fanout_children(disk)
+
+    @classmethod
+    def _get_fanout_children(cls, parent_context_id: str) -> dict:
+        """Return {peer: child_context_id} for a fan-out parent, or {}."""
+        if not parent_context_id:
+            return {}
+        with _ADAPTERS_GUARD:
+            refs = list(_ADAPTERS.values())
+        for ref in refs:
+            adapter = ref()
+            if adapter is None:
+                continue
+            with adapter._fanout_children_lock:
+                children = adapter._fanout_children.get(parent_context_id)
+                if children:
+                    return dict(children)
+        disk = _load_fanout_children()
+        return dict(disk.get(parent_context_id) or {})
+
+    @classmethod
+    def _reject_child_reuse(cls, child_context_id: str, requesting_peer: str) -> str:
+        """Check if a child context is already claimed by a different peer.
+
+        Returns "" if the child is unclaimed or belongs to
+        ``requesting_peer``; returns the claiming peer's name if
+        a different peer already owns it (conflict).
+
+        Iterates the parent→peer→children map directly — no reverse
+        map needed since the fan-out children map is small and the
+        linear scan is negligible.
+        """
+        if not child_context_id:
+            return ""
+        with _ADAPTERS_GUARD:
+            refs = list(_ADAPTERS.values())
+        for ref in refs:
+            adapter = ref()
+            if adapter is None:
+                continue
+            with adapter._fanout_children_lock:
+                for _parent, children in adapter._fanout_children.items():
+                    if not isinstance(children, dict):
+                        continue
+                    for peer_name, cid in children.items():
+                        if cid == child_context_id:
+                            if peer_name != requesting_peer:
+                                return peer_name
+                            return ""
+        # Disk fallback.
+        disk = _load_fanout_children()
+        for _parent, children in disk.items():
+            if not isinstance(children, dict):
+                continue
+            for peer_name, cid in children.items():
+                if cid == child_context_id:
+                    if peer_name != requesting_peer:
+                        return peer_name
+                    return ""
+        return ""
+
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     async def connect(self, **_kwargs) -> bool:
@@ -1299,6 +1463,15 @@ class A2AAdapter(BasePlatformAdapter):
             logger.info(
                 "A2A: restored %d context→origin-session registration(s) from %s",
                 restored_sessions, _context_sessions_path(),
+            )
+
+        # Restore fan-out children map from disk so callers can still
+        # resume child branches after a restart.
+        restored_fanout = self._restore_persisted_fanout_children()
+        if restored_fanout:
+            logger.info(
+                "A2A: restored %d fan-out parent→children registration(s) from %s",
+                restored_fanout, _fanout_children_path(),
             )
 
         self._mark_connected()
@@ -1781,6 +1954,20 @@ class A2AAdapter(BasePlatformAdapter):
             self._context_sessions.clear()
             self._context_sessions.update(merged)
         return len(restored)
+
+    def _restore_persisted_fanout_children(self) -> int:
+        """Merge persisted fan-out parent→children map into memory.
+
+        Called from ``connect()``: the in-memory map is wiped on restart,
+        and the disk copy lets callers still resume child branches.
+        Returns the number of restored parent entries.
+        """
+        disk = _load_fanout_children()
+        if not disk:
+            return 0
+        with self._fanout_children_lock:
+            self._fanout_children.update(disk)
+        return len(disk)
 
     async def _wake_origin_session(self, context_id: str, text: str) -> None:
         """Wake the local session that created this A2A context (if any).
