@@ -569,11 +569,15 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
         logger.debug("A2A: could not register fan-out origin session for %s", parent_ctx, exc_info=True)
 
     # Fan-out: each peer gets a distinct child context_id.
+    # Track all submitted peer→child mappings at submission time so the
+    # ownership map is complete regardless of result mode or early break.
+    submitted_children: dict[str, str] = {}  # peer_name → child_ctx (all submitted)
     results: list[tuple[str, str, str]] = []  # (name, reply, child_ctx)
     with ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS)) as pool:
         futures = {}
         for name, entry in matches:
             child_ctx = protocol.new_context_id()
+            submitted_children[name] = child_ctx
             # Register each child context with the origin session so a late
             # callback on the child wakes the original parent session.
             try:
@@ -589,6 +593,10 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
             try:
                 result = fut.result()
                 results.append(result)
+                # Update submitted mapping if _send_task returned a different
+                # confirmed context for this peer.
+                if result[2] and result[2] != submitted_children.get(name):
+                    submitted_children[name] = result[2]
                 if mode == "first" and not result[1].startswith("Error:"):
                     # Got a good reply; cancel peers that haven't started yet.
                     for f in futures:
@@ -600,13 +608,14 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
     # Sort results by peer name for deterministic output
     results.sort(key=lambda r: r[0])
 
-    # Build the peer→child-context mapping from the results.
-    peer_children: dict[str, str] = {}
-    for name, _reply, child_ctx in results:
-        if child_ctx:
-            peer_children[name] = child_ctx
+    # Build the peer→child-context ownership mapping from ALL submitted
+    # peers (not just collected results).  Result mode controls which
+    # replies are returned/selected, not which ownership mappings are
+    # retained.
+    peer_children: dict[str, str] = dict(submitted_children)
 
-    # Register the fan-out children map for persistence and callback routing.
+    # Register the complete fan-out children map for persistence and
+    # callback routing — covers every peer submitted regardless of mode.
     if peer_children:
         try:
             from .adapter import A2AAdapter
@@ -622,15 +631,15 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
             lines.append(f"  {name}: {reply}")
         return "\n".join(lines)
 
-    # Build the machine-readable mapping section.
+    # Build the machine-readable mapping section from all submitted peers.
     mapping_lines = [
         "",
         "## Peer Mapping",
         f"parent_context_id: {parent_ctx}",
         "peer_to_child:",
     ]
-    for name, _reply, child_ctx in results:
-        mapping_lines.append(f"  {name}: {child_ctx or '(error)'}")
+    for name, child_ctx in peer_children.items():
+        mapping_lines.append(f"  {name}: {child_ctx}")
     mapping_section = "\n".join(mapping_lines)
 
     if mode == "best":

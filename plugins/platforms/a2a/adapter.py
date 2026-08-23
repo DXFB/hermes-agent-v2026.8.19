@@ -308,6 +308,28 @@ def _load_fanout_children() -> dict:
     return {}
 
 
+def _merge_fanout_children(
+    existing: Dict[str, Dict[str, str]], extra: Dict[str, Dict[str, str]],
+) -> Dict[str, Dict[str, str]]:
+    """Merge ``extra`` into ``existing``, bounded by _MAX_CONTEXT_PEERS.
+
+    New entries are always inserted/refreshed (moved to the end).  When at
+    capacity, the oldest entry is evicted to make room.  This prevents an
+    unbounded parent→children map from growing across long-running fan-out
+    use.
+    """
+    out = dict(existing)
+    for parent, children in extra.items():
+        if parent in out:
+            # Refresh: move to the end (most-recently-used).
+            out.pop(parent, None)
+        elif len(out) >= _MAX_CONTEXT_PEERS:
+            # Evict the oldest (first) entry to make room.
+            out.pop(next(iter(out)), None)
+        out[parent] = dict(children)
+    return out
+
+
 def _reset_worker_session_vars() -> None:
     """Reset session-context vars bound on an HTTP worker thread.
 
@@ -1326,9 +1348,15 @@ class A2AAdapter(BasePlatformAdapter):
         ``origin`` is the originating session dict — each child context
         is registered with the same origin so a late callback wakes the
         original session.
+
+        The parent map is bounded by ``_MAX_CONTEXT_PEERS``: when at
+        capacity the oldest parent entry is evicted (deterministic,
+        insertion-order based) so a long-running gateway cannot grow
+        this map without limit.
         """
         if not parent_context_id or not peer_children:
             return
+        new_entry = {parent_context_id: dict(peer_children)}
         with _ADAPTERS_GUARD:
             refs = list(_ADAPTERS.values())
         for ref in refs:
@@ -1336,12 +1364,14 @@ class A2AAdapter(BasePlatformAdapter):
             if adapter is None:
                 continue
             with adapter._fanout_children_lock:
-                adapter._fanout_children[parent_context_id] = dict(peer_children)
-        # Persist to disk for restart recovery.
+                adapter._fanout_children = _merge_fanout_children(
+                    adapter._fanout_children, new_entry,
+                )
+        # Persist to disk for restart recovery (bounded eviction).
         with _file_lock(_fanout_children_path().with_suffix(".lock")):
             disk = _load_fanout_children()
-            disk[parent_context_id] = dict(peer_children)
-            _persist_fanout_children(disk)
+            merged = _merge_fanout_children(disk, new_entry)
+            _persist_fanout_children(merged)
 
     @classmethod
     def _get_fanout_children(cls, parent_context_id: str) -> dict:
@@ -1960,13 +1990,16 @@ class A2AAdapter(BasePlatformAdapter):
 
         Called from ``connect()``: the in-memory map is wiped on restart,
         and the disk copy lets callers still resume child branches.
+        Uses bounded merge so restart recovery also enforces the cap.
         Returns the number of restored parent entries.
         """
         disk = _load_fanout_children()
         if not disk:
             return 0
         with self._fanout_children_lock:
-            self._fanout_children.update(disk)
+            merged = _merge_fanout_children(self._fanout_children, disk)
+            self._fanout_children.clear()
+            self._fanout_children.update(merged)
         return len(disk)
 
     async def _wake_origin_session(self, context_id: str, text: str) -> None:

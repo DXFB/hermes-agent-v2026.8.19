@@ -649,3 +649,174 @@ class TestFanOutCallbackWake:
                 )
         finally:
             a2a_adapter._ADAPTERS.pop(id(adapter), None)
+
+
+# ---------------------------------------------------------------------------
+# Tests: first-mode completeness (mapping covers all submitted peers)
+# ---------------------------------------------------------------------------
+
+
+class TestFanOutFirstModeMapping:
+    """first-mode must record all submitted peers in the ownership mapping,
+    even when result collection breaks early after the first success."""
+
+    def test_first_mode_mapping_contains_all_submitted_peers(self, monkeypatch):
+        """When first peer returns quickly and cancels the rest, the mapping
+        still contains both peer child contexts."""
+        monkeypatch.setattr(tools, "_load_config", lambda: _TWO_PEERS)
+        adapter = _setup_adapter()
+        try:
+            # alpha returns immediately; beta is slow (will be cancelled)
+            def _alpha_first(name, entry, msg, ctx=""):
+                if name == "alpha":
+                    return (name, "alpha-ok", ctx)
+                # beta would block but we never get here because
+                # as_completed yields alpha first in this setup
+                time.sleep(0.5)
+                return (name, "beta-ok", ctx)
+
+            monkeypatch.setattr(tools, "_call_peer_sync", _alpha_first)
+            out = tools.a2a_orchestrate(
+                {"capability": "research", "message": "go", "mode": "first"}
+            )
+
+            # Parse parent context ID from output
+            parent_ctx = None
+            for line in out.split("\n"):
+                if line.startswith("parent_context_id:"):
+                    parent_ctx = line.split(":", 1)[1].strip()
+                    break
+            assert parent_ctx is not None
+
+            # The mapping section should list BOTH alpha and beta
+            children = a2a_adapter.A2AAdapter._get_fanout_children(parent_ctx)
+            assert "alpha" in children, "alpha missing from ownership mapping"
+            assert "beta" in children, "beta missing from ownership mapping"
+            assert children["alpha"], "alpha child context is empty"
+            assert children["beta"], "beta child context is empty"
+        finally:
+            a2a_adapter._ADAPTERS.pop(id(adapter), None)
+
+    def test_first_mode_mapping_persists_across_restart(self, monkeypatch):
+        """The complete first-mode mapping survives restart recovery."""
+        monkeypatch.setattr(tools, "_load_config", lambda: _TWO_PEERS)
+        adapter = _setup_adapter()
+        adapter2 = None
+        try:
+            monkeypatch.setattr(
+                tools,
+                "_call_peer_sync",
+                lambda name, entry, msg, ctx="": (name, f"ok-{name}", ctx),
+            )
+            out = tools.a2a_orchestrate(
+                {"capability": "research", "message": "go", "mode": "first"}
+            )
+
+            # Parse parent context ID
+            parent_ctx = None
+            for line in out.split("\n"):
+                if line.startswith("parent_context_id:"):
+                    parent_ctx = line.split(":", 1)[1].strip()
+                    break
+            assert parent_ctx is not None
+
+            # Both peers should be in the mapping before "restart"
+            children = a2a_adapter.A2AAdapter._get_fanout_children(parent_ctx)
+            assert len(children) >= 2
+
+            # Simulate restart
+            adapter2 = _setup_adapter()
+            adapter2._restore_persisted_fanout_children()
+            restored = a2a_adapter.A2AAdapter._get_fanout_children(parent_ctx)
+            assert "alpha" in restored, "alpha missing after restart"
+            assert "beta" in restored, "beta missing after restart"
+        finally:
+            a2a_adapter._ADAPTERS.pop(id(adapter), None)
+            if adapter2 is not None:
+                a2a_adapter._ADAPTERS.pop(id(adapter2), None)
+
+
+# ---------------------------------------------------------------------------
+# Tests: bounded fan-out children eviction
+# ---------------------------------------------------------------------------
+
+
+class TestFanOutBoundedEviction:
+    """The parent→children map is bounded by _MAX_CONTEXT_PEERS."""
+
+    def test_eviction_at_capacity(self, monkeypatch):
+        """When the map is at capacity, inserting a new parent evicts the oldest."""
+        adapter = _setup_adapter()
+        try:
+            # Temporarily lower the cap
+            original_cap = a2a_adapter._MAX_CONTEXT_PEERS
+            a2a_adapter._MAX_CONTEXT_PEERS = 4
+            try:
+                for i in range(6):
+                    parent = f"parent-{i}"
+                    peers = {f"peer-{i}-a": f"child-{i}-a", f"peer-{i}-b": f"child-{i}-b"}
+                    a2a_adapter.A2AAdapter._register_fanout_children(parent, peers)
+
+                # In-memory map should be bounded
+                with adapter._fanout_children_lock:
+                    assert len(adapter._fanout_children) <= 4
+
+                # The two oldest (parent-0, parent-1) should be evicted
+                assert "parent-0" not in adapter._fanout_children
+                assert "parent-1" not in adapter._fanout_children
+                assert "parent-5" in adapter._fanout_children
+                assert "parent-4" in adapter._fanout_children
+            finally:
+                a2a_adapter._MAX_CONTEXT_PEERS = original_cap
+        finally:
+            a2a_adapter._ADAPTERS.pop(id(adapter), None)
+
+    def test_refresh_prevents_eviction(self, monkeypatch):
+        """Re-registering an existing parent refreshes it (prevents eviction)."""
+        adapter = _setup_adapter()
+        try:
+            original_cap = a2a_adapter._MAX_CONTEXT_PEERS
+            a2a_adapter._MAX_CONTEXT_PEERS = 3
+            try:
+                for i in range(3):
+                    a2a_adapter.A2AAdapter._register_fanout_children(
+                        f"parent-{i}", {f"peer-{i}": f"child-{i}"}
+                    )
+                # Refresh parent-0
+                a2a_adapter.A2AAdapter._register_fanout_children(
+                    "parent-0", {"peer-0-new": "child-0-new"}
+                )
+                # Add a 4th parent — parent-1 (oldest non-refreshed) should evict
+                a2a_adapter.A2AAdapter._register_fanout_children(
+                    "parent-3", {"peer-3": "child-3"}
+                )
+
+                with adapter._fanout_children_lock:
+                    assert len(adapter._fanout_children) <= 3
+                assert "parent-1" not in adapter._fanout_children
+                assert "parent-0" in adapter._fanout_children
+            finally:
+                a2a_adapter._MAX_CONTEXT_PEERS = original_cap
+        finally:
+            a2a_adapter._ADAPTERS.pop(id(adapter), None)
+
+    def test_disk_persistence_respects_cap(self, monkeypatch):
+        """Bounded eviction is also applied to the persisted disk map."""
+        adapter = _setup_adapter()
+        try:
+            original_cap = a2a_adapter._MAX_CONTEXT_PEERS
+            a2a_adapter._MAX_CONTEXT_PEERS = 3
+            try:
+                for i in range(5):
+                    a2a_adapter.A2AAdapter._register_fanout_children(
+                        f"parent-{i}", {f"peer-{i}": f"child-{i}"}
+                    )
+                # Reload from disk
+                disk = a2a_adapter._load_fanout_children()
+                assert len(disk) <= 3
+                assert "parent-0" not in disk
+                assert "parent-4" in disk
+            finally:
+                a2a_adapter._MAX_CONTEXT_PEERS = original_cap
+        finally:
+            a2a_adapter._ADAPTERS.pop(id(adapter), None)
