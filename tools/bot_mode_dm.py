@@ -240,6 +240,12 @@ def _handle(name: str) -> str:
     Without this, a renamed default profile still attributed every DM as
     "Message from 🤖 hermes (@hermes)" — display_name reached rosters and
     titles but never the identity the recipient actually sees.
+
+    Caveat: the slug is read from THIS PROCESS's profile home, not from
+    ``name``. That is correct under Bot Mode's one-agent-per-process model
+    (the sender is always the running profile), but a future caller that
+    labels some OTHER profile's message must resolve that profile's home
+    itself rather than trusting this helper.
     """
     try:
         from hermes_constants import get_hermes_home
@@ -255,14 +261,24 @@ def _handle(name: str) -> str:
 def _resolve_local_name(target: str, roster: list[str]) -> Optional[str]:
     """Map a target handle to a profile name ('hermes' → 'default').
 
-    Also accepts a profile's display_name slug, so teammates can address the
-    renamed agent by the same handle its outgoing messages now carry.
+    Canonical profile names win; a profile's display_name slug is a FALLBACK,
+    so teammates can address a renamed agent by the handle its outgoing
+    messages carry without ever shadowing a real profile of that name.
     """
     want = target.strip()
     if not want:
         return None
     if want.lower() == "hermes":
         return "default" if "default" in roster else None
+    # Canonical profile names resolve FIRST and unconditionally: a real
+    # profile must stay addressable by its own name even when some other
+    # profile's display_name slugs to the same handle (a profile literally
+    # named "cto" vs a default renamed "CTO"). That keeps this purely
+    # additive — every target that resolved before resolves the same way,
+    # and the slug only answers names nothing else claims.
+    for name in roster:
+        if name.lower() == want.lower():
+            return name
     for name in roster:
         try:
             from hermes_cli.profiles import get_profile_dir
@@ -271,9 +287,6 @@ def _resolve_local_name(target: str, roster: list[str]) -> Optional[str]:
                 return name
         except Exception:
             continue
-    for name in roster:
-        if name.lower() == want.lower():
-            return name
     return None
 
 
