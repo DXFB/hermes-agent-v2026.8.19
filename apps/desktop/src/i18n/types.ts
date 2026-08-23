@@ -1704,6 +1704,8 @@ export interface Translations {
     deliverNeedsHomeChannel: string
     modelLabel: string
     modelDefault: string
+    reasoningLabel: string
+    reasoningLabels: Record<string, string>
     customScheduleLabel: string
     customPlaceholder: string
     customHint: string
