@@ -1,0 +1,44 @@
+import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
+
+import type { Translations } from './types'
+
+export const ptBR: Translations = {
+  common: {
+    apply: Aplicar
+    back: Voltar
+    save: Salvar
+    saving: Salvando…
+    cancel: Cancelar
+    change: Alterar
+    choose: Escolher
+    clear: Limpar
+    close: Fechar
+    collapse: Recolher
+    confirm: Confirmar
+    connect: Conectar
+    connecting: Conectando
+    continue: Continuar
+    copied: Copiado
+    copy: Copiar
+    copyFailed: Falha ao copiar
+    delete: Excluir
+    docs: Documentação
+    done: Concluído
+    error: Erro
+    expand: Expandir
+    failed: Falhou
+    formatJson: Formatar JSON
+    free: Grátis
+    loading: Carregando…
+    notSet: Não definido
+    refresh: Atualizar
+    remove: Remover
+    replace: Substituir
+    retry: Tentar novamente
+    run: Executar
+    send: Enviar
+    set: Definir
+    skip: Pular
+    update: Atualizar
+    tryHint: term => Tente "${term}"
+};

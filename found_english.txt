@@ -1,0 +1,672 @@
+49: Reveal in Finder
+50: Reveal in File Explorer
+52: Reveal in filetree
+63: It will be moved to the Trash — you can restore it from there.
+68: Hermes Desktop is ready
+74: Reconnecting to the remote Hermes backend…
+83: Lost connection to the gateway
+85: Desktop IPC bridge is unavailable.
+90: The background gateway didn't come up. Try one of the recovery steps below. Nothing here deletes your chats or settings.
+93: Your remote gateway session has expired. Sign in again to reconnect. Nothing here deletes your chats or settings.
+100: Repair re-runs the installer and can take a few minutes on a fresh machine.
+102: Signs out of the saved remote browser session, then opens ${signInLabel}. Use local gateway to switch to the bundled backend instead.
+104: Check the gateway URL and sign-in under Gateway settings, or switch to the local gateway.
+105: Nous Cloud agent is down
+107: The Nous-managed cloud agent this gateway connects to is returning a server error. It cannot be restarted from here — check its status, switch to the local gateway, or get support.
+109: The buttons below open the Nous Portal (instance status and controls) and our Discord for support.
+111: Get help on Discord
+115: Reconnecting to the remote gateway…
+119: Sign in to remote gateway
+120: Sign in with ${provider}
+137: Your Hermes backend is older than this desktop build and may not work correctly. Update to align them.
+142: A new update is available.
+154: ElevenLabs rejected the API key (401).
+156: Gateway authentication failed — check your API_SERVER_KEY.
+160: OpenAI rejected the API key.
+161: OpenAI rejected the API key (${status} invalid_api_key).
+165: Configure speech-to-text to use voice mode.
+170: Microphone is already in use by another app.
+178: Say "${phrase}" to end the voice chat.
+180: Voice transcription is not available yet.
+189: Hermes is waiting for your response.
+201: Software rendering active — remote display detected (${reason}). GPU acceleration is disabled to prevent flickering.
+207: Your account is out of credits. Add credits to keep going.
+214: Send diagnostics to Nous
+216: This uploads a debug bundle to Nous-internal storage (not a public paste). It includes system info (OS, versions, provider, which API keys are configured — never the keys themselves) and full agent, gateway, and desktop logs (up to 512 KB each), which likely contain conversation content, tool outputs, and file paths. Secrets are redacted before upload. The bundle is viewable only by Nous staff and allowlisted Discord moderators, and auto-deletes after 14 days.
+222: No view link returned — quote upload ID ${id} to support
+225: Your bundle was uploaded privately. Share the link below in your support thread so the team can see your logs.
+228: You can also run `hermes debug share --nous` from a terminal, or `hermes debug share --local` to print the report without uploading.
+229: Pick up the discussion in:
+241: Search sessions, views, and actions
+253: Layout editor — ${mod}-click resets the layout
+265: Também atribuído a “${label}”
+294: Switch to recent session 6
+295: Switch to recent session 7
+296: Switch to recent session 8
+297: Switch to recent session 9
+314: Move HUD to pointer (global, while HUD is open)
+320: Send terminal selection to composer
+326: Find in page
+330: Switch to default profile
+331: Switch to profile 1
+332: Switch to profile 2
+333: Switch to profile 3
+334: Switch to profile 4
+335: Switch to profile 5
+336: Switch to profile 6
+337: Switch to profile 7
+338: Switch to profile 8
+339: Switch to profile 9
+340: Switch to profile 10
+341: Switch to profile 11
+342: Switch to profile 12
+343: Switch to profile 13
+344: Switch to profile 14
+345: Switch to profile 15
+346: Switch to profile 16
+347: Switch to profile 17
+348: Switch to profile 18
+373: Choose the language for the desktop interface.
+385: Reset to defaults
+386: Reset all settings to Hermes defaults?
+421: Plugins you installed into the Hermes backend — tools, skills, MCP servers, hooks, and slash commands. Portable ones are Agent Plugins packages (skills + MCP bundles that work in other agents too). Toggles apply to new sessions.
+427: No plugins match your search.
+429: Update the Hermes backend to manage this plugin from Desktop.
+439: Installs into the ${profile} backend (~/.hermes/plugins/)
+440: Installs into the connected ${profile} backend
+442: Desktop-only packages do not install a backend agent plugin.
+444: Before you install
+446: Install only from sources you trust — review the repository below if you want to see what will be added.
+456: Plugin inspection is unavailable in this environment.
+457: Desktop plugin install is unavailable in this environment.
+458: Select at least one component to install.
+463: Missing env vars: ${vars}. Add them in Settings → Keys.
+475: A command is waiting for you to approve or reject it.
+479: Hermes asked a question or needs a password or secret.
+483: A turn finished while Hermes was in the background.
+495: Credit access is paused or restored.
+505: Test sent. If nothing appears, check your OS notification permissions and Focus/Do Not Disturb.
+545: Ajusta o tamanho de toda a interface. Atual: ${percent}%.
+558: Escolha uma fonte instalada para terminais do Desktop. Nerd Fonts renderizam ícones de shell e Powerlevel10k; deixe em branco para usar a JetBrains Mono padrão.
+563: Veja sua área de trabalho através de toda a janela. Ajustado separadamente para temas claro e escuro.
+587: Reações de emoji estilo iMessage — reaja a mensagens, e o Hermes pode reagir às suas.
+589: Permite arrastar a caixa de mensagens para fora da doca. Desative para mantê-la fixa no fundo.
+603: Saved for the ${profile} profile — each profile keeps its own theme.
+606: Paste a Marketplace extension id (e.g. dracula-theme.theme-dracula) to convert its color theme into a desktop palette.
+619: Pets need a quick restart — the running app started before this feature was added. Quit and reopen Hermes, then come back here.
+629: Couldn't reach the petdex gallery. Check your connection and reopen this page.
+633: Showing ${cap} of ${total} — type to narrow it down.
+638: This permanently deletes the pet — it can't be reinstalled.
+642: Name your pet
+649: No pets available to turn on right now.
+650: Could not turn the pet on.
+651: Could not turn the pet off.
+662: O runtime do Hermes foi atualizado, mas o app desktop ainda é uma versão antiga — novas funcionalidades (como o Bot Mode) não aparecerão até que seja atualizado. Rode a atualização abaixo para recompilar o app. Se o aviso continuar, reinstale a partir do instalador mais recente.
+699: Nothing to configure
+701: Settings failed to load
+706: Remove all enabled toolsets? This disables memory, terminal, web search, delegation, and most other tools until you re-enable them.
+708: Stop this machine from sleeping so long or overnight runs keep going. The display can still dim.
+710: Block F12 from opening Developer Tools. Ctrl+Shift+I (or Cmd+Opt+I on Mac) still works.
+713: How big a local file Desktop will load for previews and image attach, in MB. Default is 16. Remote non-image attach uses a separate 256 MB cap. Setting this very high loads the whole file into memory and can freeze or crash the app.
+715: Max preview / image load size in megabytes
+720: Summon a small composer from anywhere with a global shortcut and fire a prompt without opening Hermes.
+723: Shortcut is active.
+724: Another app already uses this shortcut — pick a different one.
+725: Not a valid shortcut. Include at least one modifier key.
+731: Enter a value first.
+734: Get a key
+739: Manage in API Keys
+750: Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.
+752: Switch gateways from Sessions. Profiles, chats, messaging, and cron jobs stay with their gateway; work on other gateways keeps running.
+753: At startup, return to Sessions on the last-used gateway
+754: When off, Sessions opens on the Primary gateway.
+756: No gateways match your search.
+766: “${label}” will be removed from this app. The instance itself is not touched — you can add it again any time.
+771: Could not save the connection
+772: Could not remove the connection
+783: A Hermes gateway reachable over HTTP(S) — LAN, Tailscale, or the internet.
+784: A hosted instance discovered through your Hermes Cloud account.
+793: Sent with every HTTP and WebSocket request to this gateway — for access proxies such as Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Values are stored encrypted. Headers Hermes manages (Authorization, Cookie, Host…) are ignored.
+795: Saved — leave blank to keep
+798: This app already manages a local connection — there can only be one.
+799: A connection to this gateway URL already exists (“${label}”).
+800: A connection to this SSH host already exists (“${label}”).
+802: Local is unavailable: the managed local connection already exists (there is only ever one).
+804: Tip: signing in under Hermes Cloud above discovers your agents automatically — use this form only to register a known instance URL by hand.
+817: Local by default. Use remote when this app should drive a Hermes backend elsewhere. Gateway connections are machine-level; profiles are discovered from the gateways you connect.
+820: Unset HERMES_DESKTOP_REMOTE_URL and HERMES_DESKTOP_REMOTE_TOKEN to use the saved setting below.
+823: Start a private Hermes backend on localhost. This is the default and works offline.
+825: Connect this desktop shell to a remote Hermes backend.
+826: Hosted gateways use OAuth or a username and password; self-hosted ones may use a session token.
+828: Sign in once to Hermes Cloud and pick from the agents on your account — no URL to paste.
+830: Sign in to Hermes Cloud
+831: Signed in to Hermes Cloud
+832: Sign in to Hermes Cloud to discover the agents on your account.
+833: You are signed in. Pick an agent below; the session refreshes automatically.
+839: Loading your agents…
+841: No agents found on this account. Create one in the 
+848: Could not load your Hermes Cloud agents
+849: Could not connect to that agent
+852: Cleared the Hermes Cloud session.
+855: Connected to ${name}.
+859: Base URL for the remote dashboard backend. Path prefixes are supported, for example /hermes.
+861: Could not reach this gateway yet. Check the URL — the auth method will appear once it responds.
+865: Sign in with ${provider}
+868: This gateway uses a username and password. You are signed in; the session refreshes automatically.
+869: This gateway uses OAuth. You are signed in; the session refreshes automatically.
+870: This gateway uses a username and password. Sign in to authorize this desktop app.
+871: This gateway uses OAuth. Sign in with ${provider} to authorize this desktop app.
+873: The dashboard session token used for REST and WebSocket access. Leave blank to keep the saved token.
+877: Store the gateway token in plain text?
+879: No OS keyring service was found on this machine, so the token would be saved unencrypted in the app’s connection settings file, readable by any process running as this user. Install or enable GNOME Keyring or KWallet for encrypted storage.
+881: Token stored in plain text
+883: Secure storage is unavailable, so the saved token is stored unencrypted in the app’s connection settings file on this machine. Install or enable GNOME Keyring or KWallet to encrypt it.
+885: Save for next restart
+886: Save and reconnect
+888: Reveal desktop.log in your file manager — useful when the gateway fails to start.
+891: Enter a remote URL and sign in before switching to remote.
+892: Enter a remote URL and session token before switching to remote.
+893: Enter a remote URL and sign in before testing.
+894: Enter a remote URL and session token before testing.
+895: Enter a remote URL first.
+898: Hermes Desktop will reconnect using the saved settings — the shell stays open.
+899: Saved for the next restart.
+900: Connected to ${baseUrl}${version ? 
+903: Cleared the remote gateway session.
+904: Gateway settings failed to load
+912: Hermes is launched on the remote over SSH and tunneled to this app — nothing to start or expose yourself. Requires working key-based SSH access to the host.
+913: The first presented host key is trusted and pinned; later changes fail closed.
+915: user@host, or a Host alias from ~/.ssh/config.
+916: Select a host…
+918: A Host alias from ~/.ssh/config, or Custom to type one.
+921: Blank = ~/.ssh/config or your current user.
+924: Blank = 22 or the ~/.ssh/config port.
+928: Full path to the remote hermes binary. Blank = auto-detect.
+932: Save applies on the next launch. Connect reconnects now.
+935: Could not reach that host over SSH. Check the host, port, and your network.
+937: SSH authentication failed. Load your key into the ssh-agent (ssh-add) or set an IdentityFile in ~/.ssh/config — Hermes runs ssh non-interactively.
+939: The host key has CHANGED since you last connected. Verify this is expected, then run ssh-keygen -R <host> and reconnect.
+943: Unsupported remote platform. Hermes Desktop SSH mode supports Linux, macOS, and Windows remote hosts.
+944: SSH connection timed out. The host may be unreachable or asleep.
+945: Update Hermes on the remote host before connecting with Desktop SSH.
+949: Loading API keys and credentials...
+950: API keys failed to load
+951: Nothing configured in this category yet.
+959: Changes on this page apply to the “${profile}” profile.
+963: MCP config failed to load
+965: Give this MCP server a config key.
+966: Server config must be a JSON object
+971: Reconnect the gateway before reloading MCP.
+973: New tool schemas apply to fresh turns.
+981: Add a stdio or HTTP server to expose MCP tools.
+994: ${name} enabled — applies to new sessions.
+995: ${name} disabled — applies to new sessions.
+996: Failed to turn ${name} ${enabled ? 'on' : 'off'}
+1000: MCP catalog failed to load
+1007: Installing ${name}... applies to new sessions when done.
+1008: Failed to install ${name}
+1010: Fill in the required values before installing.
+1023: Waiting for browser…
+1025: Unsaved — save mcp.json to connect.
+1031: A link asked to add this MCP server to Hermes. Review the exact configuration below — it comes from the link, not from Hermes.
+1033: This server runs a local process on your machine with the command shown below. Only continue if you trust its source.
+1036: A server named ${name} already exists — choose a different name or cancel.
+1038: The link\u2019s server name is missing or invalid.
+1039: The link\u2019s config is not valid base64-encoded JSON.
+1040: The config must be a JSON object with a string `url` or `command` field.
+1042: The config payload exceeds the 32KB limit.
+1045: No server config recognized in the pasted text.
+1046: Add to mcp.json
+1047: Add ${count} servers to mcp.json
+1051: Aplica-se a novas sessões. Use o seletor de modelo no chat para trocar a modelo atual.
+1058: Failed to save model defaults
+1061: Tarefas auxiliares rodam no modelo principal por padrão. Atribua um modelo dedicado a qualquer tarefa para sobrescrever.
+1067: No fallback models — the default model is used unless it fails.
+1068: isn't in this provider's model list — calls may fall back to a backup.
+1084: Sign in with a subscription — no API key to copy. Hermes runs the browser sign-in for you, right here in the app.
+1090: Disconnect (runs the removal command in the terminal)
+1092: ${provider} is managed by its own CLI — remove it there.
+1093: ${provider} is configured from an API key. Remove it from API Keys.
+1095: Disconnect ${provider}? This runs "${command}" in the terminal to clear the credential.
+1096: Running ${provider} disconnect in the terminal…
+1102: No providers match your search.
+1131: Defaults to ${label}.
+1148: Failed to save ${key}
+1149: Failed to remove ${key}
+1150: Failed to reveal ${key}
+1155: ${provider} is now active.
+1156: Failed to select ${provider}
+1157: Tool configuration failed to load
+1158: This toolset has no provider options — enable it and it works with your current setup.
+1159: No providers are available for this toolset right now.
+1164: This is your active backend
+1166: Included with a Nous subscription — sign in to Nous Portal to activate.
+1167: Sign in to Nous Portal
+1168: ${provider} is saved but won't activate until you sign in to Nous Portal.
+1175: This backend needs a one-time install (${step}). Runs on this machine — may take a few minutes.
+1176: Installed. Re-run setup only if something is broken.
+1184: Setup finished with errors
+1185: Check the ${step} log.
+1186: Failed to run ${step} setup
+1190: Use for Search
+1191: Use for Extract
+1195: Failed to set ${provider}
+1201: Select this backend first to change its model.
+1203: ${model} applies to new sessions.
+1204: Failed to select ${model}
+1214: Terminal commands now run via ${backend}. Applies to new sessions.
+1215: Failed to select ${backend}
+1216: You can select this backend now — commands will fail until setup is complete.
+1233: Try a broader search or different category.
+1235: Try a broader search query.
+1240: Vision uses your auxiliary model configuration — the image-capable model is picked there, not per-provider here.
+1241: Choose vision model in Settings → Models
+1245: Skills failed to load
+1246: Toolsets failed to refresh
+1251: ${name} se aplica a novas sessões.
+1260: Updated ${count} ${count === 1 ? 'item' : 'items'} for new sessions.
+1261: Nothing to change.
+1269: Nada corresponde a “${query}”.
+1271: Mudanças se aplicam a novas sessões.
+1278: Search the skill hub
+1281: Connecting to skill hubs...
+1285: Search the hub to browse installable skills from the official index, GitHub, and community sources.
+1286: No matching skills found in the hub.
+1320: "${name}" is already installed
+1322: Browse the full hub
+1323: Hide the hub browser
+1324: Hit "+ Add to this Agent" on any skill — it installs and appears in the list above.
+1325: Skill hub failed to load
+1345: As Hermes builds skills and memories for your work, they appear here.
+1348: Copy the code to share this map, or paste one to load. It only includes the layout, not your memory or skill text.
+1350: Paste a map code…
+1353: Import a map
+1355: Paste a map code to load it.
+1356: Loaded a map with ${nodes} ${nodes === 1 ? 'node' : 'nodes'}.
+1358: Back to my map
+1363: Live subagent activity for the current turn.
+1365: When a turn delegates work, child agents stream their progress here.
+1395: Search sessions, views, and actions
+1397: Go to session
+1402: New session in ${project}
+1404: New conversation in ${branch}
+1414: Could not reach the petdex gallery.
+1415: Restart Hermes to use pets — the backend predates this feature.
+1422: Could not turn the pet ${enabled ? 'on' : 'off'}.
+1423: No pets available — pick one below to install.
+1426: Generate a pet
+1427: Describe a pet to generate…
+1428: Type a description, then press Enter to draft four looks.
+1429: Press Enter to draft four looks from your description.
+1435: Hatching your pet…
+1436: Bringing it to life…
+1441: Name your pet
+1442: Update Hermes to generate pets.
+1443: You can close this — Hermes will notify you when it’s done.
+1448: This generates a fresh set of drafts using this one as the starting point. It can take several minutes.
+1449: Generation failed — try again or pick a suggestion.
+1450: Reference image is too large. Use one under 16 MB.
+1451: Could not read that reference image. Try a PNG, JPG, WebP, or GIF.
+1458: Search the VS Code Marketplace...
+1459: Searching the Marketplace...
+1460: Could not reach the Marketplace.
+1478: Start a fresh session
+1480: Skills, tools, and MCP servers
+1481: Set up Telegram, Slack, Discord, and more
+1510: Action started, waiting for status...
+1521: No usage in the last ${period} days.
+1538: Health-check the install, config, and providers
+1540: Scan config and skills for risky settings
+1542: Zip config, memories, skills, and sessions
+1544: Upload a redacted report + logs, get shareable links (auto-deletes in 6h)
+1575: ${name} failed to start
+1584: Messaging platforms failed to load
+1597: Restart the gateway from the status bar to apply this change.
+1598: Start the gateway from the status bar to connect.
+1602: Get your credentials
+1607: This platform does not need a token here. Use the setup guide above, then enable it below.
+1621: This change takes effect after a gateway restart.
+1623: New credentials take effect after a gateway restart.
+1626: Failed to update ${name}
+1627: Failed to save ${name}
+1628: Failed to clear ${key}
+1638: ${name} will lose access and stop being recognized on their next message.
+1640: They are recognized automatically on their next message.
+1642: Failed to approve ${name}
+1643: Failed to revoke ${name}
+1644: Too many failed approvals — this platform is locked out. Try again later.
+1649: Create a bot with @BotFather, then paste the token it gives you.
+1654: Recommended. Comma-separated numeric IDs from @userinfobot. Without this, anyone can DM your bot.
+1656: Only needed on networks where Telegram is blocked.
+1659: Create an application in the Discord Developer Portal, add a bot, then paste its token.
+1668: Development only. When true, anyone can DM the bot without an allowlist.
+1672: Channel where the bot sends proactive messages (cron output, reminders).
+1676: Display name for the home channel in logs and status output.
+1680: When true, skip the BlueBubbles allowlist.
+1685: Default channel or group for cron delivery.
+1689: Use the bot token from OAuth & Permissions after installing your Slack app.
+1694: Use the app-level token required for Socket Mode.
+1709: Recommended. Comma-separated user IDs in @user:server format.
+1714: URL of a running signal-cli REST bridge.
+1716: The number registered with your signal-cli bridge.
+1720: Set automatically by the toggle below. Leave alone unless you know you need it.
+1734: Webhooks failed to load
+1736: Subscription changes hot-reload once the receiver is running. Disabled subscriptions reject incoming events.
+1740: Webhooks are their own gateway platform. Enable them here to accept incoming HTTP events; chat channels are only needed when a subscription delivers to Telegram, Discord, Slack, or another channel.
+1753: Failed to delete "${name}"
+1754: Failed to turn "${name}" ${enabled ? 'on' : 'off'}
+1757: Webhooks are enabled, but the gateway still needs a restart before the receiver can come online.
+1765: Copy the secret now — it is only shown once.
+1774: comma-separated, leave empty for all
+1780: Instructions for the agent when this webhook fires (optional)
+1785: Failed to create: ${detail}
+1799: Lowercase letters, digits, hyphens, and underscores. Must start with a letter or digit.
+1809: Failed to import profile
+1810: Failed to export profile
+1813: Switch to ${name}
+1814: Switch to ${name}
+1815: Could not connect to ${name}
+1824: Select a profile to view its details.
+1839: The system prompt and persona instructions baked into this profile.
+1841: The system prompt / persona for this profile.\nLeave blank to keep the ${mode} default.
+1846: Empty SOUL.md — start writing the persona...
+1851:  and remove its 
+1854: Profiles are independent Hermes environments: separate config, skills, and SOUL.md.
+1858: Copies config, skills, and SOUL.md from the selected source profile.
+1860: Copy config, skills, and SOUL.md from your default profile.
+1862: Name is required.
+1866: Renaming updates the profile directory and any wrapper scripts in 
+1869: Sets a display name shown across the app. The internal profile ID stays "default".
+1878: Failed to load profiles
+1879: Failed to delete profile
+1880: Failed to copy setup command
+1881: Failed to load SOUL.md
+1882: Failed to save SOUL.md
+1883: Failed to create profile
+1884: Failed to rename profile
+1897: Hermes não pôde salvar a alteração de modelo.
+1928: Segunda a sexta às 9:00
+2040: Generated images and file outputs will appear here as sessions produce them.
+2041: Artifacts failed to load
+2049: Go to ${itemLabel} page ${page}
+2079: Open in browser
+2080: Could not open in browser
+2082: This artifact is no longer in the local registry.
+2112: Nenhuma sessão corresponde a esses filtros
+2118: Name a workspace and add one or more folders.
+2124: What's this project about? (saved to IDEA.md)
+2140: Move to project
+2141: Moved to ${name}
+2143: That project has no folder to move into
+2145: Reveal in folder
+2150: Update the Hermes backend to create projects — your backend is older than this desktop app (Settings → Updates → Backend).
+2151: This removes the saved project from Hermes. Files, git repos, and worktrees stay untouched.
+2154: Name the branch for this worktree.
+2161: Update the Hermes backend to create worktrees over this remote connection — it predates the git worktree API.
+2164: No projects with a folder
+2165: Convert a branch…
+2166: Convert a branch
+2167: Open checked-out branches, or create a worktree for a free branch.
+2179: Remove it from git (deletes the worktree directory; the branch stays), or just hide the lane from the sidebar and leave the worktree on disk.
+2181: This worktree has uncommitted changes. Force-remove it (discards those changes), or just hide the lane and keep it on disk.
+2188: New session in ${label}
+2189: Show ${count} more in ${label}
+2207: Open in terminal
+2209: Open in new tab
+2210: Open in split
+2214: Needs your input
+2215: Waiting for your answer
+2224: Leave empty to clear.
+2256: Reconnecting to Hermes…
+2260: Give Hermes a task
+2261: What's on your mind?
+2262: Describe what you need
+2265: Start with a goal
+2268: Send a follow-up
+2270: Refine the request
+2279: Steer the current run
+2289: Stop listening and send
+2308: opens the full panel · backspace dismisses
+2311: start a new session
+2312: resume a prior session
+2320: this quick help (delete to dismiss)
+2321: send · Shift+Enter for newline
+2327: Attach a URL
+2328: Hermes will fetch the page and include it as context for this turn.
+2330: Include the full URL, e.g. 
+2337: Editing in composer
+2338: Editing queued turn in composer
+2341: Steer — redirect the live turn now
+2345: Paused by Stop — resume sending the queued turns
+2347: A queued turn kept failing to send. It is still in the queue — try sending it again.
+2368:  to reference files inline.
+2370: Pick a starter prompt to drop into the composer.
+2371: Drop files to attach
+2372: Drop to link this chat
+2375: Suggested because you mentioned “${keyword}” — click to connect
+2377: Click to cancel
+2379: Connected — its tools are ready in this chat
+2384: You mentioned “${skill}” — click to lead with that skill
+2386: The skill loads when you send
+2390: GitHub works through the gh CLI skills here — click to connect your account
+2392: Send the message and the agent walks you through GitHub sign-in
+2396: A ${server} call just failed with a connection error
+2398: Click to cancel
+2400: Fresh credentials are live in this chat
+2405: “${phrase}” sounds recurring — run it on a schedule instead
+2406: Set this up as a scheduled job:
+2407: Marked for scheduling
+2408: Send it and the agent creates the job
+2413: Audit the current change for regressions, dropped edge cases, and missing tests.
+2414: Please review this for bugs, regressions, and missing tests.
+2418: Outline an approach before touching code so the diff stays focused.
+2419: Please make a concise implementation plan before changing code.
+2423: Walk through how the selected code works and link to the key files.
+2424: Please explain how this works and point me to the key files.
+2461: Discard changes to this file and restore it to the committed state? This cannot be undone.
+2462: Discard every change and restore files to the committed state? This cannot be undone.
+2465: Not a git repository
+2466: No diff to show
+2472: Message (${shortcut} to commit)
+2477: Install the GitHub CLI (gh) and sign in to open PRs
+2478: Ask Hermes to open PR
+2479: The chat that owns these changes isn't on screen.
+2481: Review the current changes, commit them with a clear conventional-commit message, push the branch, and open a pull request.
+2484: Switch to ${branch}
+2485: Could not switch to ${branch}
+2498: Rebuilding the desktop app…
+2501: Update from your terminal
+2502: Update the desktop app
+2505: Looking for updates…
+2506: Couldn’t check for updates
+2509: This version of Hermes can’t update itself from inside the app.
+2510: Check your connection and try again.
+2511: You’re running the latest version.
+2512: The backend is running the latest version.
+2515: A new version of Hermes is ready to install.
+2517: A newer version of the connected Hermes backend is ready to install.
+2518: A newer version is ready. Release notes aren’t available for this install type.
+2522: Update from your terminal
+2523: You installed Hermes from the command line, so updates run there too. Paste this into your terminal:
+2524: Hermes will pick up the new version next time you launch it.
+2525: Update the desktop app
+2527: The backend was updated, but this desktop app package wasn’t changed. Update or reinstall the Hermes desktop app (your AppImage / .deb / .rpm) to match.
+2532: The Hermes updater takes over in its own window and reopens Hermes automatically when it’s done. Please don’t reopen Hermes yourself while it’s updating.
+2534: The remote backend is applying the update and will restart. Hermes reconnects automatically when it’s back.
+2535: This window will close while the update runs, then Hermes reopens on its own.
+2537: No worries — nothing was lost. You can try again now.
+2538: Close local previews to update Hermes?
+2540: Hermes needs to stop these local previews before updating. This will not modify or delete your files.
+2541: Close other processes to update Hermes
+2543: Hermes can’t safely close these processes automatically. Close the app, terminal, or service that owns each one, then try the update again.
+2545: Hermes can close the local previews listed below. Other processes must be closed manually before the update can continue.
+2546: Close previews and update
+2547: Close previews and check again
+2553: Desktop app is behind
+2555: The backend is up to date, but this desktop app is still on an older version. Update it to pick up the latest fixes.
+2564: Backend restarting to load the update…
+2565: Update not available for this backend.
+2567: Backend didn’t come back online. The update may not have completed — check the backend host.
+2579: Hermes needs a one-time install
+2581: Automated first-launch install isn’t available on ${platform} yet. Open Terminal and run the command below, then relaunch this app. Subsequent launches will skip this step.
+2589: Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.
+2590: Connect to existing Hermes
+2592: Use a remote backend with a session token or browser sign-in. No local install will start.
+2594: Download Hermes, create its Python environment, and run the backend on this computer.
+2595: Local installation could not start. Restart Hermes Desktop and try again.
+2596: Connect to existing Hermes
+2597: Enter your gateway URL. Hermes Desktop will detect whether it needs a token or browser sign-in.
+2605: Sign in with ${provider} before testing this gateway.
+2609: Sign in with ${provider}
+2610: Enter a gateway URL first.
+2613: Paste the session token from the remote gateway .env file.
+2615: Sign in before testing this OAuth-gated gateway.
+2616: Enter a session token before testing this gateway.
+2618: Connected to ${baseUrl}${version ? 
+2619: Apply and reconnect
+2625: One of the install steps failed. On Windows, this can happen if another Hermes CLI or desktop instance is running. Stop any running Hermes instances, then retry. Check the details below or the desktop log for the full transcript.
+2627: This is a one-time setup. The Hermes installer is downloading dependencies and configuring your machine. Subsequent launches will skip this step.
+2641: Reload and retry
+2645: Let's get you setup with Hermes Agent
+2646: Connect a model provider to start chatting. Most options take one click.
+2647: Hermes is finishing install. This usually takes under a minute on first run.
+2653: I'll choose a provider later
+2656: One subscription, 300+ frontier models — the recommended way to run Hermes
+2658: One key, hundreds of models — a solid default
+2662: Direct access to models hosted by Fireworks AI.
+2666: Hosts hundreds of models behind a single key. Good default for new installs.
+2668: Direct access to OpenAI models.
+2669: Direct access to Google Gemini models.
+2670: Direct access to xAI Grok models.
+2673: Point Hermes at a local or self-hosted OpenAI-compatible endpoint (vLLM, llama.cpp, Ollama, etc).
+2676: Back to sign in
+2677: Get a key
+2680: API key (optional — only if your endpoint requires one)
+2685: Opens your browser to sign in, then continues here
+2686: Opens a verification page in your browser — Hermes connects automatically
+2687: Sign in once in your terminal, then come back to chat
+2689: Starting sign-in for ${provider}...
+2690: Verifying your code with ${provider}...
+2692: ${provider} connected. Picking a default model...
+2694: Pick a different provider
+2695: Sign in with ${provider}
+2696: We opened ${provider} in your browser.
+2698: Copy the authorization code and paste it below.
+2702: We opened ${provider} in your browser. Authorize Hermes there and you'll be connected automatically — nothing to copy or paste.
+2704: Waiting for you to authorize...
+2706: ${provider} signs in through its own CLI. Run this command in a terminal, then come back and pick "I've signed in":
+2708: We opened ${provider} in your browser. Enter this code there:
+2715: ${input} in / ${output} out per Mtok
+2725: Filter providers and models...
+2731: Pro models need a paid Nous subscription.
+2757: No options for this model
+2794: Automatically assess actions and ask when needed
+2802: Update in progress
+2828: Show in status bar
+2830: Reset to defaults
+2872: YOLO on — auto-approving dangerous commands. Shift+click toggles globally.
+2878: pinned by you; new chats use this instead of the Settings default
+2892: Browse folders on the connected backend.
+2901: Open a project to browse its files and review changes.
+2907: This folder is empty.
+2918: Add to chat
+2929: Open in browser
+2930: ⌘/Ctrl-click for preview pane
+2931: Click to select · shift-click to extend · drag to composer
+2936: This looks like a binary file
+2938: This file is large
+2939: ${label} is ${size}. Hermes will only show the first 512 KB.
+2948: File changed on disk
+2950: This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?
+2958: Send this entry to chat
+2963: Send to chat
+2964: Copy selected to clipboard
+2965: Copy all to clipboard
+2970: Sent to chat
+2971: ${count} log entr${count === 1 ? 'y' : 'ies'} added to composer
+2974: Preview app failed to boot
+2977: This address points at the machine running your agent, not this one. The browser pane loads pages locally, so a remote dev server needs a port forward or a reachable hostname.
+2978: Preview failed to load
+2980: Hermes is restarting...
+2981: Ask Hermes to restart the server
+2982: Hermes is looking for a preview server to restart (${taskId})
+2984: Hermes is working in the background. Watch the preview console for progress.
+2996: Type an address above to browse, or ask Hermes to open a page.
+2997: Hermes finished restarting the preview server${message ? 
+3001: Reloading the preview now.
+3003: Hermes could not restart the server.
+3005: Hermes is still working, but no restart result has arrived yet. The server command may be running in the foreground.
+3011: Module scripts are being served with the wrong MIME type. This usually means a static file server is serving a Vite/React app instead of the project dev server.
+3025: This zone needs at least one visible tab. Show another tab first, or collapse the whole sidebar.
+3031: This chat is still working (or waiting on your input). Closing the tab hides it — the session keeps its progress and can be reopened from the sidebar.
+3035: Close to the right
+3039: Re-enable it in Settings → Plugins to bring the pane back.
+3042: Pick a layout, or drag panes between zones.
+3047: Save current arrangement as a template
+3051: click to split · 
+3052:  flips the line · drag across zones to merge · drag shared edges to resize
+3069: Open in in-app browser
+3070: Open in external browser
+3083: Add to dictionary
+3095: Hermes is loading a response
+3098: Will resume when the background task finishes
+3103: Thought for ${duration}
+3110: Branch in new chat
+3127: Could not open the logs folder
+3139: Scroll to bottom
+3144: Restore to this checkpoint?
+3146: Everything after this prompt is removed from the conversation, and the prompt runs again from here.
+3154: Hermes gateway is not connected
+3165: This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). Hermes won’t ask again for commands like this — in this session or any future one.
+3169: Clarify request is not ready yet
+3170: Hermes gateway is not connected
+3173: Other (type your answer)
+3174: Type your answer…
+3178: Confirm and continue
+3182: Draft this answer as a follow-up message
+3183: This prompt is no longer waiting. Pick an option to draft it as a follow-up message.
+3186: Add the ${server} MCP server?
+3187: Enable the ${server} MCP server?
+3188: Authorize the ${server} MCP server?
+3197: Setup failed for ${server}
+3200: “${server}” is not in the MCP catalog
+3201: From the Nous-approved catalog
+3202: Fill in the required credentials first
+3205: Hermes gateway is not connected
+3235: Failed to open
+3269: Typed on page
+3269: Typing on page
+3270: Asked a question
+3270: Asking a question
+3276: Saved to memory
+3276: Saving to memory
+3296: Hermes gateway is not connected
+3300: Hermes needs your sudo password to run a privileged command. It is sent only to your local agent.
+3303: Hermes needs a credential to continue.
+3310: Could not create a new session
+3312: Add a provider credential before sending your first message.
+3317: YOLO armed for this chat
+3319: YOLO ${active ? 'on' : 'off'} for this session
+3323: Profile: ${current}. Use /profile <name> or the "New session" picker to start a chat in another profile.
+3327: Failed to set profile
+3328: Speech-to-text is disabled in settings.
+3332: This turn is no longer in server history (it may have been compressed away).
+3336: The connection to this session failed and automatic retries gave up. Check that the gateway is running, then try again.
+3338: Nothing to branch
+3339: Start or resume a chat before branching.
+3341: Stop the current turn before branching this chat.
+3342: This message has no text to branch from.
+3350: Restart the desktop backend to apply cwd changes to this active session.
+3356: Restart Hermes Desktop to use Save Image.
+3357: Restart Hermes Desktop to save images
+3364: Failed to write image to disk.
+3368: No image found in clipboard
+3372: Choose a destination
+3373: Handed off to ${platform}. Resume here anytime.
+3374: ↻ Handed off to ${platform} — resume here anytime.
+3376: Timed out waiting for the gateway. Is `hermes gateway` running?
+3382: Something broke in the interface
+3383: The view hit an unexpected error. Your chats and settings are safe.
+3395: Go to previous page
+3397: Go to next page
+3401: Displays the mobile sidebar.
