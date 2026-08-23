@@ -32,7 +32,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugins.platforms.a2a import adapter as adapter_mod, protocol, tools as a2a_tools
+from plugins.platforms.a2a import adapter as adapter_mod, protocol, security as security_mod, tools as a2a_tools
 from tools.registry import ToolRegistry
 
 
@@ -542,3 +542,218 @@ class TestLoopbackTaskStateIntegration:
             f"Task should remain SUBMITTED when want_reply=True, "
             f"got {rec['state']!r}"
         )
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# EVIDENCE GAP 1: Real _push_loopback_in_process() path
+# Exercises the real _prepare_task → _finalize_task path without mocking
+# either method. Only disk I/O side effects (audit, persist_message) are
+# stubbed; all business logic runs for real.
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+class TestRealLoopbackPath:
+    """Real _push_loopback_in_process with real _prepare_task and _finalize_task.
+
+    The adapter's loop and message handler are set so _prepare_task proceeds
+    past the gateway-readiness check.  security.audit and protocol.persist_message
+    are stubbed to avoid filesystem pollution; wrap_inbound and redact_outbound
+    (both pure) run for real.
+    """
+
+    def _make_real_adapter(self, monkeypatch):
+        """Build an adapter with real _prepare_task/_finalize_task ready to run."""
+        adapter = _bare_adapter()
+        adapter.host = "127.0.0.1"
+        adapter.port = 9900
+        # Provide a real event loop (not running — dispatch is fire-and-forget)
+        loop = asyncio.new_event_loop()
+        adapter._loop = loop
+        # Noop message handler so _prepare_task passes the readiness check
+        async def _noop_handler(event):
+            return None
+        adapter._message_handler = _noop_handler
+        # Stub disk I/O to keep the test environment clean
+        monkeypatch.setattr(security_mod, "audit", lambda *a, **kw: None)
+        monkeypatch.setattr(protocol, "persist_message", lambda *a, **kw: None)
+        return adapter, loop
+
+    def test_fire_and_forget_real_path_completes_task(self, monkeypatch):
+        """Real _prepare_task + _finalize_task: fire-and-forget reaches COMPLETED."""
+        import warnings
+        adapter, loop = self._make_real_adapter(monkeypatch)
+        captured_ids: list[str] = []
+        original_create = adapter.tasks.create
+        def _capture_create(*args, **kwargs):
+            rec = original_create(*args, **kwargs)
+            captured_ids.append(rec["task_id"])
+            return rec
+        adapter.tasks.create = _capture_create
+        try:
+            # The event loop isn't running, so run_coroutine_threadsafe schedules
+            # handle_message but it never executes — suppress the expected warning.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                adapter._push_loopback_in_process(
+                    "ctx-real-loop-ff", "ip:127.0.0.1", "fire-and-forget text",
+                    want_reply=False,
+                )
+        finally:
+            loop.close()
+
+        # The real _prepare_task created a task in TaskStore; _finalize_task
+        # must have transitioned it to COMPLETED.
+        assert len(captured_ids) == 1, f"Expected 1 task created, got {len(captured_ids)}"
+        task_id = captured_ids[0]
+        rec = adapter.tasks.get(task_id)
+        assert rec is not None, "Task must exist in TaskStore after finalize"
+        assert rec["state"] == protocol.STATE_COMPLETED, (
+            f"Task must be STATE_COMPLETED after fire-and-forget finalize, "
+            f"got {rec['state']!r}"
+        )
+        # Pending map should be empty after finalize
+        with adapter._pending_lock:
+            assert len(adapter._pending) == 0, (
+                "Pending map should be empty after fire-and-forget finalize"
+            )
+
+    def test_want_reply_real_path_stays_pending(self, monkeypatch):
+        """Real _prepare_task: want_reply=True leaves task pending (not finalized)."""
+        import warnings
+        adapter, loop = self._make_real_adapter(monkeypatch)
+        captured_ids: list[str] = []
+        original_create = adapter.tasks.create
+        def _capture_create(*args, **kwargs):
+            rec = original_create(*args, **kwargs)
+            captured_ids.append(rec["task_id"])
+            return rec
+        adapter.tasks.create = _capture_create
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                adapter._push_loopback_in_process(
+                    "ctx-real-loop-reply", "ip:127.0.0.1", "reply text",
+                    want_reply=True,
+                )
+        finally:
+            loop.close()
+
+        # With want_reply=True, _finalize_task must NOT be called.
+        # TaskStore record must remain in a non-terminal state (WORKING,
+        # set by _prepare_task after dispatch).
+        assert len(captured_ids) == 1, f"Expected 1 task created, got {len(captured_ids)}"
+        task_id = captured_ids[0]
+        rec = adapter.tasks.get(task_id)
+        assert rec is not None, "Task must exist in TaskStore"
+        assert rec["state"] not in protocol.TERMINAL_STATES, (
+            f"Task must NOT be terminal when want_reply=True, "
+            f"got {rec['state']!r}"
+        )
+        # Pending map should have exactly one entry with a non-resolved future
+        with adapter._pending_lock:
+            assert len(adapter._pending) == 1, (
+                "Pending map should have 1 entry when want_reply=True"
+            )
+            for tid, (ctx_id, fut) in adapter._pending.items():
+                assert ctx_id == "ctx-real-loop-reply"
+                assert not fut.done(), "Future should not be resolved yet"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# EVIDENCE GAP 2: Configured peer → _resolve_peer() → _auth_header() chain
+# Exercises the full URL → config key → _resolve_peer() → _auth_header() path
+# and asserts the generated Authorization header is the expected bearer form.
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+class TestResolvePeerAuthHeaderChain:
+    """Configured peer URL → _resolve_peer() → _auth_header() must produce bearer."""
+
+    def test_resolve_peer_returns_config_auth(self, monkeypatch):
+        """_resolve_peer(key) must return the configured auth dict."""
+        synthetic_token = "test-synthetic-token-no-real-secret"
+        peers_cfg = {
+            "researcher-peer": {
+                "url": "http://192.168.1.50:9901",
+                "auth": {"type": "bearer", "token": synthetic_token},
+                "timeout": 60,
+            },
+        }
+        monkeypatch.setattr(
+            a2a_tools, "_load_config",
+            lambda: {"a2a_agents": peers_cfg},
+        )
+
+        entry = a2a_tools._resolve_peer("researcher-peer")
+        assert entry is not None, "_resolve_peer must return an entry"
+        assert entry["url"] == "http://192.168.1.50:9901"
+        assert entry["auth"]["type"] == "bearer"
+        assert entry["auth"]["token"] == synthetic_token
+
+    def test_auth_header_produces_bearer(self):
+        """_auth_header must return the expected Authorization: Bearer <token> form."""
+        synthetic_token = "test-synthetic-token-no-real-secret"
+        auth = {"type": "bearer", "token": synthetic_token}
+        headers = a2a_tools._auth_header(auth)
+        assert "Authorization" in headers
+        assert headers["Authorization"] == f"Bearer {synthetic_token}"
+
+    def test_auth_header_empty_for_no_bearer(self):
+        """_auth_header must return empty dict when auth has no bearer token."""
+        assert a2a_tools._auth_header({}) == {}
+        assert a2a_tools._auth_header({"type": "api_key"}) == {}
+        assert a2a_tools._auth_header({"type": "bearer", "token": ""}) == {}
+
+    def test_full_chain_url_to_auth_header(self, monkeypatch):
+        """End-to-end: URL matches config → resolve returns auth → header is bearer."""
+        synthetic_token = "test-synthetic-token-no-real-secret"
+        peers_cfg = {
+            "my-coder": {
+                "url": "http://192.168.1.100:9902",
+                "auth": {"type": "bearer", "token": synthetic_token},
+            },
+        }
+        monkeypatch.setattr(
+            a2a_tools, "_load_config",
+            lambda: {"a2a_agents": peers_cfg},
+        )
+
+        # Step 1: _refine_peer_identity resolves URL to config key
+        adapter = _bare_adapter()
+        params = {
+            "message": {
+                "sender": {
+                    "url": "http://192.168.1.100:9902",
+                    "agentId": "unknown-agent",
+                },
+            },
+        }
+        refined = adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-chain")
+        assert refined == "my-coder"
+
+        # Step 2: _resolve_peer returns auth for the config key
+        entry = a2a_tools._resolve_peer(refined)
+        assert entry is not None
+        assert entry["auth"]["type"] == "bearer"
+
+        # Step 3: _auth_header produces the expected Authorization header
+        headers = a2a_tools._auth_header(entry.get("auth") or {})
+        assert headers["Authorization"] == f"Bearer {synthetic_token}"
+
+    def test_url_not_in_config_resolves_to_url_no_auth(self, monkeypatch):
+        """URL not matching any config key → _resolve_peer(url) returns no auth."""
+        peers_cfg = {
+            "other-peer": {
+                "url": "http://10.0.0.1:9901",
+                "auth": {"type": "bearer", "token": "other-token"},
+            },
+        }
+        monkeypatch.setattr(
+            a2a_tools, "_load_config",
+            lambda: {"a2a_agents": peers_cfg},
+        )
+        # URL with a host not in config → _resolve_peer returns bare entry with empty auth
+        entry = a2a_tools._resolve_peer("http://192.168.1.99:9999")
+        assert entry is not None
+        assert entry["auth"] == {}
+        assert a2a_tools._auth_header(entry["auth"]) == {}
