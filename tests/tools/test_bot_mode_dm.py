@@ -604,3 +604,56 @@ def test_dm_dir_rejects_precreated_symlink(tmp_path, monkeypatch):
 
     with pytest.raises(PermissionError, match="not a directory"):
         bot_mode_dm._dm_dir()
+
+
+# ── display_name-aware identity (attribution + inbound resolution) ───────────
+
+
+def _named_home(tmp_path, display_name):
+    home = tmp_path / ".hermes-named"
+    home.mkdir(exist_ok=True)
+    (home / "profile.yaml").write_text(f"display_name: {display_name}\n", encoding="utf-8")
+    return home
+
+
+def test_display_handle_slugs_display_name(tmp_path):
+    home = _named_home(tmp_path, "CTO")
+    assert bot_mode_dm._display_handle(home) == "cto"
+
+
+def test_display_handle_rejects_reserved_and_empty(tmp_path):
+    # A profile renamed "Hermes" must not be able to impersonate the default's
+    # @hermes alias — same reserved list the Desktop's mentionNameForms uses.
+    assert bot_mode_dm._display_handle(_named_home(tmp_path, "Hermes")) == ""
+    empty = tmp_path / ".hermes-empty"
+    empty.mkdir()
+    assert bot_mode_dm._display_handle(empty) == ""
+
+
+def test_sender_handle_uses_display_name(tmp_path, monkeypatch):
+    home = _named_home(tmp_path, "CTO")
+    import hermes_constants
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    assert bot_mode_dm._handle("default") == "cto"
+
+
+def test_sender_handle_defaults_without_display_name(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes-plain"
+    home.mkdir()
+    import hermes_constants
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    assert bot_mode_dm._handle("default") == "hermes"
+    assert bot_mode_dm._handle("researcher") == "researcher"
+
+
+def test_resolve_local_name_accepts_display_slug(tmp_path, monkeypatch):
+    home = _named_home(tmp_path, "CTO")
+    import hermes_cli.profiles as profiles
+
+    monkeypatch.setattr(profiles, "get_profile_dir", lambda name: home if name == "default" else tmp_path / name)
+    assert bot_mode_dm._resolve_local_name("cto", ["default", "researcher"]) == "default"
+    # Canonical forms keep working exactly as before.
+    assert bot_mode_dm._resolve_local_name("hermes", ["default"]) == "default"
+    assert bot_mode_dm._resolve_local_name("researcher", ["default", "researcher"]) == "researcher"

@@ -206,17 +206,71 @@ def _peers(root: Path) -> list[str]:
         return []
 
 
+# Mirrors the Desktop's mentionNameForms reserved list: a profile whose
+# display_name slugs to one of these keeps its canonical handle, so a bot
+# renamed "Hermes" can never stamp or claim the default's @hermes alias.
+_RESERVED_HANDLES = {"all", "everyone", "user", "default", "hermes"}
+
+
+def _display_handle(profile_dir) -> str:
+    """The slugged display_name of a profile, or "" when unusable.
+
+    The slug follows the Desktop's mention charset (lowercase, [a-z0-9_-]) so
+    the handle stamped into attribution is the same one autocomplete inserts
+    and the relay roster carries. Reserved and invalid slugs return "" and the
+    caller keeps the canonical handle — fail-safe, never fail-weird.
+    """
+    try:
+        from pathlib import Path as _Path
+
+        from hermes_cli.profiles import read_profile_meta
+
+        display = str(read_profile_meta(_Path(profile_dir)).get("display_name") or "")
+    except Exception:
+        return ""
+    slug = re.sub(r"[^a-z0-9_-]+", "-", display.strip().lower()).strip("-")
+    if not slug or slug in _RESERVED_HANDLES or not _LOCAL_TARGET_RE.match(slug):
+        return ""
+    return slug
+
+
 def _handle(name: str) -> str:
+    """The sender's wire handle: display_name slug when set, else canonical.
+
+    Without this, a renamed default profile still attributed every DM as
+    "Message from 🤖 hermes (@hermes)" — display_name reached rosters and
+    titles but never the identity the recipient actually sees.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+
+        display = _display_handle(get_hermes_home())
+        if display:
+            return display
+    except Exception:
+        pass
     return "hermes" if name == "default" else name
 
 
 def _resolve_local_name(target: str, roster: list[str]) -> Optional[str]:
-    """Map a target handle to a profile name ('hermes' → 'default')."""
+    """Map a target handle to a profile name ('hermes' → 'default').
+
+    Also accepts a profile's display_name slug, so teammates can address the
+    renamed agent by the same handle its outgoing messages now carry.
+    """
     want = target.strip()
     if not want:
         return None
     if want.lower() == "hermes":
         return "default" if "default" in roster else None
+    for name in roster:
+        try:
+            from hermes_cli.profiles import get_profile_dir
+
+            if _display_handle(get_profile_dir(name)) == want.lower():
+                return name
+        except Exception:
+            continue
     for name in roster:
         if name.lower() == want.lower():
             return name
