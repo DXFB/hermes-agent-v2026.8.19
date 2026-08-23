@@ -445,3 +445,100 @@ class TestBoundedPersistenceMerge:
         extra = {"ctx-1": "p1", "ctx-2": "p2"}
         result = adapter_mod._merge_context_peers({}, extra)
         assert result == {"ctx-1": "p1", "ctx-2": "p2"}
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# INTEGRATION: Real TaskStore terminal state (not mocked)
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+class TestLoopbackTaskStateIntegration:
+    """Integration: fire-and-forget loopback must reach real TaskStore terminal state.
+
+    Uses the real TaskStore (not mocked _finalize_task) to verify the
+    complete() path actually transitions the task record.
+    """
+
+    def test_fire_and_forget_reaches_real_taskstore_completed(self, monkeypatch):
+        """_finalize_task must transition a real TaskStore entry to COMPLETED."""
+        adapter = _bare_adapter()
+        adapter.host = "127.0.0.1"
+        adapter.port = 9900
+
+        # Create a real task in the adapter's real TaskStore.
+        task_id = "task-real-store-test"
+        context_id = "ctx-real-store-test"
+        peer = "ip:127.0.0.1"
+        adapter.tasks.create(task_id, context_id, peer)
+
+        # Verify it starts SUBMITTED (not terminal).
+        rec = adapter.tasks.get(task_id)
+        assert rec is not None, "Task should exist after create"
+        assert rec["state"] == protocol.STATE_SUBMITTED
+
+        # Build a pending dict matching what _prepare_task returns.
+        pending = {
+            "task_id": task_id,
+            "context_id": context_id,
+            "peer": peer,
+            "future": Future(),
+            "created_iso": "2026-01-01T00:00:00.000Z",
+            "started": time.time(),
+        }
+
+        # Call the real _finalize_task (no mock).
+        state, reply = adapter._finalize_task(
+            pending, protocol.STATE_COMPLETED, "integration reply",
+            audit_direction="push",
+        )
+
+        # Verify the real TaskStore record is now terminal.
+        rec_after = adapter.tasks.get(task_id)
+        assert rec_after is not None, "Task should still exist after finalize"
+        assert rec_after["state"] == protocol.STATE_COMPLETED, (
+            f"Expected TASK_STATE_COMPLETED in real TaskStore, "
+            f"got {rec_after['state']!r}"
+        )
+        assert rec_after["reply"] == "integration reply"
+        assert "completed_at" in rec_after
+
+        # Also verify the return value matches.
+        assert state == protocol.STATE_COMPLETED
+        assert reply == "integration reply"
+
+    def test_want_reply_stays_pending_in_real_taskstore(self, monkeypatch):
+        """When want_reply=True, _finalize_task must NOT be called — task stays pending."""
+        adapter = _bare_adapter()
+        adapter.host = "127.0.0.1"
+        adapter.port = 9900
+
+        task_id = "task-want-reply-test"
+        context_id = "ctx-want-reply-test"
+        peer = "ip:127.0.0.1"
+        adapter.tasks.create(task_id, context_id, peer)
+
+        pending = {
+            "task_id": task_id,
+            "context_id": context_id,
+            "peer": peer,
+            "future": Future(),
+            "created_iso": "2026-01-01T00:00:00.000Z",
+            "started": time.time(),
+        }
+
+        mock_prepare = MagicMock(return_value=(None, pending))
+        monkeypatch.setattr(adapter, "_prepare_task", mock_prepare)
+        mock_finalize = MagicMock()
+        monkeypatch.setattr(adapter, "_finalize_task", mock_finalize)
+
+        # want_reply=True means _finalize_task must NOT be called.
+        adapter._push_loopback_in_process(context_id, peer, "reply text", want_reply=True)
+        mock_finalize.assert_not_called()
+
+        # Task should still be in SUBMITTED state in the real TaskStore.
+        rec = adapter.tasks.get(task_id)
+        assert rec is not None
+        assert rec["state"] == protocol.STATE_SUBMITTED, (
+            f"Task should remain SUBMITTED when want_reply=True, "
+            f"got {rec['state']!r}"
+        )
