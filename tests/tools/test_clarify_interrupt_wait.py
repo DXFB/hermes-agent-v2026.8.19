@@ -105,3 +105,25 @@ def test_entry_cleaned_up_after_interrupt():
     assert response is None
     # A second resolve should find nothing — the entry is gone.
     assert cg.resolve_gateway_clarify(entry.clarify_id, "late") is False
+
+
+
+def test_wait_exit_on_interrupt_self_clears_thread_flag(monkeypatch):
+    """Enough1122 review on #84560: gateway executor threads are reused
+    across turns. A thread-scoped interrupt flag left set by the early exit
+    would make THIS thread's next clarify wait abort instantly."""
+    from tools import interrupt as interrupt_mod
+
+    monkeypatch.setattr(
+        interrupt_mod, "is_interrupted", lambda: True, raising=False
+    )
+
+    entry = _register()
+    worker, result = _wait_in_thread(entry.clarify_id, timeout=10)
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+    # The early exit self-cleans: this worker thread's flag is gone.
+    assert worker.ident not in interrupt_mod._interrupted_threads
+
+    entry.event.set()

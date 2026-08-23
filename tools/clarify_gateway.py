@@ -147,10 +147,12 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     unlimited = timeout is None or float(timeout) <= 0.0
     deadline = None if unlimited else time.monotonic() + float(timeout)
     activity_state = {"last_touch": time.monotonic(), "start": time.monotonic()}
+    exited_on_interrupt = False
     while True:
         if _is_interrupted is not None:
             try:
                 if _is_interrupted():
+                    exited_on_interrupt = True
                     break
             except Exception:  # pragma: no cover - defensive
                 pass
@@ -165,6 +167,20 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
             break
         if touch_activity_if_due is not None:
             touch_activity_if_due(activity_state, "waiting for user clarify response")
+
+    if exited_on_interrupt:
+        # Self-clean the thread-scoped interrupt flag: gateway executor
+        # threads are reused across turns, and a flag left set here would
+        # make THIS thread's next clarify wait abort instantly (Enough1122
+        # review, #84560). The agent loop's own clear remains the owner for
+        # turn-scoped semantics; this only covers the early-exit path that
+        # now leaves mid-turn.
+        try:
+            from tools.interrupt import set_interrupt as _set_interrupt
+
+            _set_interrupt(False)
+        except Exception:  # pragma: no cover - defensive
+            pass
 
     with _lock:
         # Remove from indices regardless of resolution outcome.
