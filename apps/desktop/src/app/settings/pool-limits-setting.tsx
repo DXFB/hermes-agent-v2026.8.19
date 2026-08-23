@@ -1,10 +1,9 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
-import { useStore } from '@nanostores/react'
-
-import { Input } from '@/components/ui/input'
 import { ListRow } from '@/app/settings/primitives'
-import { loadPoolLimits, savePoolLimits, $poolLimits } from '@/store/pool-limits'
+import { Input } from '@/components/ui/input'
+import { $poolLimits, loadPoolLimits, savePoolLimits } from '@/store/pool-limits'
 
 const MAX_BACKENDS_MAX = 32
 const IDLE_MS_MAX = 7 * 24 * 60 * 60_000
