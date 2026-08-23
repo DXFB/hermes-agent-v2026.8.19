@@ -741,8 +741,8 @@ class TestOutOfBandReply:
         assert msg["role"] == "ROLE_USER"
         assert msg["parts"][0]["text"] == "here is the thing you wanted"
 
-    def test_out_of_band_send_unknown_peer_is_noop(self, monkeypatch):
-        """A context with no recorded peer must not crash or wedge the notifier."""
+    def test_out_of_band_send_unknown_peer_is_failure(self, monkeypatch):
+        """A context with no recorded peer must report failure (not false success)."""
         adapter = _bare_adapter()
         adapter.tasks.create("task-1", "ctx-ghost", "ghost")
         called = []
@@ -757,7 +757,8 @@ class TestOutOfBandReply:
             return await adapter.send("ctx-ghost", "late", metadata={"notify": True})
 
         res = asyncio.run(run())
-        assert res.success is True
+        assert res.success is False
+        assert "no peer" in (res.error or "").lower()
         assert called == []  # no peer URL resolvable → nothing to push
 
     def test_out_of_band_send_push_failure_reports_failure(self, monkeypatch):
@@ -794,7 +795,8 @@ class TestOutOfBandReply:
         def fake_prepare(params, peer, agent=None):
             prepared["params"] = params
             prepared["peer"] = peer
-            return None, {"task_id": "push-task-1", "context_id": "ctx-loop", "peer": peer}
+            return None, {"task_id": "push-task-1", "context_id": "ctx-loop", "peer": peer,
+                          "created_iso": "2026-01-01T00:00:00Z", "started": __import__('time').time()}
 
         monkeypatch.setattr(adapter, "_prepare_task", fake_prepare)
         monkeypatch.setattr(tools, "_load_config", lambda: {"a2a_agents": {}})

@@ -147,7 +147,7 @@ def test_refine_accepts_configured_host_url(monkeypatch):
     )
     adapter = _bare_adapter()
     params = {"message": _sender_message(url="http://100.64.0.5:8803")}
-    assert adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-1") == "http://100.64.0.5:8803"
+    assert adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-1") == "remote-peer"
 
 
 def test_refine_rejects_unconfigured_external_url(monkeypatch):
@@ -269,7 +269,9 @@ def test_push_out_of_band_own_endpoint_delivers_in_process(monkeypatch, tmp_path
     def fake_prepare_task(params, peer):
         prepared["peer"] = peer
         prepared["params"] = params
-        return None, {"task_id": "task-inproc"}
+        return None, {"task_id": "task-inproc", "context_id": "ctx-own-1",
+                       "peer": peer, "created_iso": "2026-01-01T00:00:00Z",
+                       "started": __import__('time').time()}
 
     monkeypatch.setattr(adapter, "_prepare_task", fake_prepare_task)
     try:

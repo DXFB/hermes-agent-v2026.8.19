@@ -180,12 +180,21 @@ def _load_context_peers() -> Dict[str, str]:
 
 
 def _merge_context_peers(peers: Dict[str, str], extra: Dict[str, str]) -> Dict[str, str]:
-    """Merge ``extra`` into ``peers``, bounded by _MAX_CONTEXT_PEERS."""
+    """Merge ``extra`` into ``peers``, bounded by _MAX_CONTEXT_PEERS.
+
+    New entries are always inserted/refreshed (moved to the end).  When at
+    capacity, the oldest entry is evicted to make room — the reviewer's
+    finding was that the old code dropped new entries at the cap instead.
+    """
     out = dict(peers)
     for cid, peer in extra.items():
-        if len(out) >= _MAX_CONTEXT_PEERS:
-            break
-        out.setdefault(cid, peer)
+        if cid in out:
+            # Refresh: move to the end (most-recently-used).
+            out.pop(cid, None)
+        elif len(out) >= _MAX_CONTEXT_PEERS:
+            # Evict the oldest (first) entry to make room.
+            out.pop(next(iter(out)), None)
+        out[cid] = peer
     return out
 
 
@@ -241,12 +250,18 @@ def _load_context_sessions() -> Dict[str, dict]:
 
 
 def _merge_context_sessions(sessions: Dict[str, dict], extra: Dict[str, dict]) -> Dict[str, dict]:
-    """Merge ``extra`` into ``sessions``, bounded by _MAX_CONTEXT_PEERS."""
+    """Merge ``extra`` into ``sessions``, bounded by _MAX_CONTEXT_PEERS.
+
+    Same insert/refresh + evict-oldest semantics as
+    :func:`_merge_context_peers`.
+    """
     out = dict(sessions)
     for cid, origin in extra.items():
-        if len(out) >= _MAX_CONTEXT_PEERS:
-            break
-        out.setdefault(cid, origin)
+        if cid in out:
+            out.pop(cid, None)
+        elif len(out) >= _MAX_CONTEXT_PEERS:
+            out.pop(next(iter(out)), None)
+        out[cid] = origin
     return out
 
 
@@ -945,6 +960,28 @@ class A2AAdapter(BasePlatformAdapter):
             )
             return name
         if url and _sender_url_acceptable(url, peers_cfg):
+            # Resolve back to the configured peer key when the sender URL
+            # matches a configured peer's URL — returning the URL string
+            # loses the bearer auth from a2a_agents config.  Strict callback
+            # URL validation is preserved; we only match peers whose host
+            # is already in the config.
+            for cfg_key, cfg_entry in peers_cfg.items():
+                if not isinstance(cfg_entry, dict):
+                    continue
+                try:
+                    cfg_url = urllib.parse.urlparse(str(cfg_entry.get("url") or ""))
+                except Exception:
+                    continue
+                sender_parsed = urllib.parse.urlparse(url)
+                if (cfg_url.hostname and sender_parsed.hostname
+                        and cfg_url.hostname.lower() == sender_parsed.hostname.lower()
+                        and cfg_url.port == sender_parsed.port):
+                    logger.info(
+                        "A2A: refined ip: identity for context %s to configured peer %r "
+                        "(sender url %s matched config key %s — retaining bearer auth)",
+                        context_id, cfg_key, url, cfg_key,
+                    )
+                    return cfg_key
             logger.info(
                 "A2A: refined ip: identity for context %s to sender url %s",
                 context_id, url,
@@ -1754,9 +1791,14 @@ class A2AAdapter(BasePlatformAdapter):
                     self._title_forward_session(profile, session_id, session_title)
             return security.redact_outbound((proc.stdout or "").strip()), protocol.STATE_COMPLETED
 
-    def _finalize_task(self, pending: dict, state: str, reply: str) -> tuple[str, str]:
+    def _finalize_task(self, pending: dict, state: str, reply: str,
+                       audit_direction: str = "outbound") -> tuple[str, str]:
         """Record the outcome of a dispatched task. Returns (state, reply) after
-        redaction and input-required detection."""
+        redaction and input-required detection.
+
+        ``audit_direction`` overrides the security audit direction (default
+        ``"outbound"``).  Fire-and-forget loopback pushes use ``"push"``.
+        """
         task_id = pending["task_id"]
         context_id = pending["context_id"]
         peer = pending["peer"]
@@ -1773,7 +1815,7 @@ class A2AAdapter(BasePlatformAdapter):
                 reply = stripped[len(protocol.INPUT_REQUIRED_MARKER):].strip()
 
         protocol.persist_message(context_id, "agent", reply, task_id)
-        security.audit("outbound", peer, task_id, reply, context_id=context_id)
+        security.audit(audit_direction, peer, task_id, reply, context_id=context_id)
 
         if state in (protocol.STATE_COMPLETED, protocol.STATE_INPUT_REQUIRED):
             protocol.metrics.outbound_total += 1
@@ -2318,6 +2360,11 @@ class A2AAdapter(BasePlatformAdapter):
         # was dropped here with success=True and no
         # audit. The notifier/engine must rewind instead of advancing past a
         # lost event.
+        #
+        # Missing-peer guard: if no peer is registered for this context,
+        # the push has no destination and MUST fail explicitly — reporting
+        # success here would silently advance the Kanban cursor past a
+        # lost event (the reviewer's finding: no-peer false success).
         if not (metadata or {}).get("a2a_push"):
             with self._context_peers_lock:
                 _loop_peer = self._context_peers.get(chat_id, "")
@@ -2336,6 +2383,24 @@ class A2AAdapter(BasePlatformAdapter):
                     success=False, message_id=message_id,
                     error="peer identity not resolvable",
                 )
+        # Explicit no-peer failure: the context has no registered peer
+        # and no loopback identity — there is nowhere to push to.
+        with self._context_peers_lock:
+            _push_peer = self._context_peers.get(chat_id, "")
+        if not _push_peer:
+            security.audit(
+                "push_dropped", "", message_id,
+                "no peer registered for context", context_id=chat_id,
+            )
+            logger.warning(
+                "A2A: out-of-band send for %s has no registered peer; "
+                "reporting failure (success=False)",
+                chat_id,
+            )
+            return SendResult(
+                success=False, message_id=message_id,
+                error="no peer registered for context",
+            )
         try:
             # want_reply=True for session-reply pushes (the peer answers
             # inside the push's HTTP response — the round-trip path); False
@@ -2410,7 +2475,7 @@ class A2AAdapter(BasePlatformAdapter):
                 # failure. Deliver in-process
                 # instead: the exact same code path as an inbound
                 # message/send, minus the connection and the wait.
-                self._push_loopback_in_process(context_id, peer, text)
+                self._push_loopback_in_process(context_id, peer, text, want_reply=False)
                 return
             else:
                 logger.debug("A2A: out-of-band send for %s: peer %r not configured; dropping", context_id, peer)
@@ -2433,9 +2498,9 @@ class A2AAdapter(BasePlatformAdapter):
                 "(%s); delivering in-process",
                 context_id, peer, base_url,
             )
-            self._push_loopback_in_process(context_id, peer, text)
+            self._push_loopback_in_process(context_id, peer, text, want_reply=False)
             return
-        headers = a2a_tools._auth_header(entry.get("auth", {}) or {})
+        headers = a2a_tools._auth_header(entry.get("auth") or {})
         timeout = int(entry.get("timeout", 120))
         card = None
         try:
@@ -2482,7 +2547,7 @@ class A2AAdapter(BasePlatformAdapter):
             try:
                 reply = a2a_tools._reply_text_from_result(resp.get("result"))
                 if reply:
-                    self._push_loopback_in_process(context_id, peer, reply)
+                    self._push_loopback_in_process(context_id, peer, reply, want_reply=True)
             except Exception as exc:
                 logger.warning(
                     "A2A: could not surface push reply for context %s: %s",
@@ -2559,7 +2624,8 @@ class A2AAdapter(BasePlatformAdapter):
                 req_id, exc,
             )
 
-    def _push_loopback_in_process(self, context_id: str, peer: str, text: str) -> None:
+    def _push_loopback_in_process(self, context_id: str, peer: str, text: str,
+                                  want_reply: bool = False) -> None:
         """Deliver an out-of-band push to this gateway's own session in-process.
 
         Reuses the exact inbound path an HTTP message/send would take
@@ -2567,9 +2633,13 @@ class A2AAdapter(BasePlatformAdapter):
         without the synchronous wait for the agent's reply — the HTTP
         worker blocks on that wait, which is what made the loopback push
         time out on the client side (the handler answers only after the
-        session processes the message). The pending task created here is
-        still resolved by the session's normal reply path (``send()`` /
-        ``on_processing_complete``), exactly as for an HTTP inbound task.
+        session processes the message).
+
+        When ``want_reply`` is False (notifier fire-and-forget), the
+        created task is immediately completed to prevent TaskStore entries
+        from lingering in ``TASK_STATE_WORKING``.  When True (session-reply
+        push), the pending task stays open for the session's ``send()``
+        path to resolve — same as an HTTP inbound task.
         """
         params = {
             "message": protocol.text_message(
@@ -2583,9 +2653,16 @@ class A2AAdapter(BasePlatformAdapter):
                 f"in-process loopback push for context {context_id} rejected ({state})"
             )
         assert pending is not None  # _prepare_task returns (terminal, None) or (None, pending)
-        protocol.persist_message(context_id, "agent", text)
-        security.audit("push", peer, pending["task_id"], text, context_id=context_id)
-        logger.info("A2A: pushed out-of-band reply for context %s to peer %s", context_id, peer)
+        if want_reply:
+            # Session-reply path: the task stays pending for send() to resolve.
+            protocol.persist_message(context_id, "agent", text)
+            security.audit("push", peer, pending["task_id"], text, context_id=context_id)
+            logger.info("A2A: pushed out-of-band reply for context %s to peer %s (want_reply)", context_id, peer)
+        else:
+            # Fire-and-forget (notifier): complete the task immediately
+            # to prevent it from lingering in TASK_STATE_WORKING.
+            self._finalize_task(pending, protocol.STATE_COMPLETED, text, audit_direction="push")
+            logger.info("A2A: delivered fire-and-forget loopback for context %s (task %s completed)", context_id, pending["task_id"])
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Resolve the task future when processing ends without a reply send.

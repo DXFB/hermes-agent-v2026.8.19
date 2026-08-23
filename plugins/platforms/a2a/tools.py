@@ -584,7 +584,7 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
 
 _FunctionSchema = TypedDict("_FunctionSchema", {"name": str, "description": str, "parameters": dict[str, Any]}, total=False)
 _ToolSchema = TypedDict("_ToolSchema", {"type": str, "function": _FunctionSchema}, total=False)
-_SCHEMAS: dict[str, _ToolSchema] = {
+_TOOL_DEFINITIONS: dict[str, _ToolSchema] = {
     "a2a_discover": {
         "type": "function",
         "function": {
@@ -686,12 +686,15 @@ _HANDLERS = {
 
 def register_tools(ctx) -> None:
     """Register the client tools in the ``a2a`` toolset."""
-    for name, schema in _SCHEMAS.items():
+    for name, definition in _TOOL_DEFINITIONS.items():
+        fn_schema = definition.get("function") or {}
+        if not fn_schema.get("name"):
+            continue
         ctx.register_tool(
             name=name,
             toolset="a2a",
-            schema=schema,
+            schema=fn_schema,
             handler=_HANDLERS[name],
-            description=schema["function"]["description"],
+            description=fn_schema.get("description", ""),
             emoji="\U0001f9e9",  # puzzle piece
         )

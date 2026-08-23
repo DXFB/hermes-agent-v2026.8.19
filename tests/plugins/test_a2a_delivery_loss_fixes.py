@@ -200,7 +200,7 @@ def test_push_round_trip_surfaces_peer_reply(monkeypatch, tmp_path):
         looped: list[tuple[str, str, str]] = []
         monkeypatch.setattr(
             adapter, "_push_loopback_in_process",
-            lambda cid, peer, text: looped.append((cid, peer, text)),
+            lambda cid, peer, text, **kw: looped.append((cid, peer, text)),
         )
         pushed: list[dict] = []
 
