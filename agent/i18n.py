@@ -75,7 +75,13 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "portuguese": "pt", "português": "pt", "portugues": "pt",
     "pt-pt": "pt",
     # Portuguese (Brazilian) — separate catalog
-    "pt-br": "pt-br", "brazilian": "pt-br", "brasileiro": "pt-br", "portugues-br": "pt-br", "português-brasileiro": "pt-br",
+    "pt-br": "pt-br",
+    "pt_br": "pt-br",
+    "brazilian": "pt-br",
+    "brasileiro": "pt-br",
+    "portugues-br": "pt-br",
+    "português-brasileiro": "pt-br",
+    "portugues-brasileiro": "pt-br",
     # Russian
     "russian": "ru", "русский": "ru", "ru-ru": "ru",
     # Hungarian
