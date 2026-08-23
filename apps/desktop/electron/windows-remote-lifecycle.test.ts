@@ -76,6 +76,30 @@ test('Windows probe selects a validated Hermes and Python runtime pair', async (
   assert.match(runtime.python, /venv\\Scripts\\python\.exe$/)
 })
 
+test('Windows probe names an explicitly configured runtime missing its sibling Python', async () => {
+  let script = ''
+
+  await assert.rejects(
+    detectRemotePlatform(
+      sshWith(async command => {
+        if (command.startsWith('uname ')) {
+          throw new Error('not recognized')
+        }
+
+        script = Buffer.from(command.split(' ').pop()!, 'base64').toString('utf16le')
+        throw new Error('The configured Hermes path was found, but its sibling python.exe was not found.')
+      }),
+      'C:\\Users\\me\\hermes-agent\\venv\\Scripts\\hermes.exe'
+    ),
+    (err: any) =>
+      err.kind === 'unsupported-platform' &&
+      /configured Hermes path was found, but its sibling python\.exe was not found/.test(err.message)
+  )
+
+  assert.match(script, /\$explicitHermesExists=\$explicit -and \(Test-Path -LiteralPath \$explicit -PathType Leaf\)/)
+  assert.match(script, /if\(-not \$runtime\)\{if\(\$explicitHermesExists -and -not \$explicitHasPython\)/)
+})
+
 test('platform detection surfaces transport failures as themselves, not unsupported-platform', async () => {
   // A dead/unauthorized host is a connectivity verdict; only a host that answers
   // neither probe is an unsupported platform.
