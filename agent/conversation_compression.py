@@ -3685,6 +3685,14 @@ def compress_context(
                         watermark_ceiling=_foreign_tail_ceiling,
                     )
                     agent.session_id = new_session_id
+                    # A compression continuation has a distinct session id.
+                    # Carry the active list into its matching persisted store
+                    # before future writes can target the continuation.
+                    from tools.todo_tool import TodoStore
+                    todos = agent._todo_store.read()
+                    agent._todo_store = TodoStore.for_session(agent.session_id)
+                    if todos:
+                        agent._todo_store.write(todos)
                     try:
                         from gateway.session_context import set_current_session_id
 
