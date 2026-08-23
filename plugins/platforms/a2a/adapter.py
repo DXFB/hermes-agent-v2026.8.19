@@ -77,6 +77,11 @@ _MAX_CONTEXT_PEERS = 4096  # cap on the context→peer map (LRU-ish, insertion o
 # discard the reply (the reply was consumed although the server saw
 # "alive").
 _PATIENCE_MARGIN = 30
+
+# Portable non-blocking recv flag: MSG_DONTWAIT is a Unix-only socket flag
+# that is not exposed by CPython on Windows.  When absent (Winsock), fall
+# back to 0 — MSG_PEEK + select() already guarantee non-blocking semantics.
+_PORTABLE_NONBLOCK_RECV = getattr(socket, "MSG_DONTWAIT", 0)
 # Short-window inbound dedupe: the same wire message
 # (contextId, messageId) must not be dispatched twice.
 _INBOUND_DEDUPE_WINDOW = 60.0
@@ -268,12 +273,26 @@ def _merge_context_sessions(sessions: Dict[str, dict], extra: Dict[str, dict]) -
 _LOOPBACK_ADDRS = {"127.0.0.1", "localhost", "::1"}
 
 
+def _is_ipv6_literal(host: str) -> bool:
+    """Return True when *host* is an IPv6 address literal (e.g. ``::1``).
+
+    IPv6 literals in URLs must be wrapped in brackets per RFC 2732 /
+    RFC 3986 §3.2.2 so that ``urlparse`` can separate host from port.
+    """
+    return ":" in host
+
+
+def _bracket_ipv6(host: str) -> str:
+    """Bracket an IPv6 literal for inclusion in a URL, if needed."""
+    return f"[{host}]" if _is_ipv6_literal(host) else host
+
+
 def _own_a2a_url(host: str, port: int) -> str:
     """Build this gateway's own A2A endpoint URL (the one peers push to)."""
     bind_host = host or "127.0.0.1"
     if bind_host in ("0.0.0.0", "::", ""):
         bind_host = "127.0.0.1"
-    return f"http://{bind_host}:{int(port or _DEFAULT_PORT)}"
+    return f"http://{_bracket_ipv6(bind_host)}:{int(port or _DEFAULT_PORT)}"
 
 
 def _sender_url_acceptable(url: str, peers_cfg: dict) -> bool:
@@ -350,7 +369,7 @@ def _loopback_fallback_url(identity: str, host: str, port: int) -> str:
     bind_host = host or "127.0.0.1"
     if bind_host in ("0.0.0.0", "::", ""):
         bind_host = "127.0.0.1"
-    return f"http://{bind_host}:{int(port or _DEFAULT_PORT)}"
+    return f"http://{_bracket_ipv6(bind_host)}:{int(port or _DEFAULT_PORT)}"
 
 
 def _reply_timeout() -> float:
@@ -556,7 +575,12 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             if not readable:
                 return True  # no EOF/data pending — assume alive
             # Data or EOF available. b"" (EOF) means the client closed.
-            chunk = sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            # MSG_DONTWAIT is not a Winsock receive flag; CPython does not
+            # expose it on Windows.  MSG_PEEK already prevents consuming the
+            # data, and select() has established readability, so the non-
+            # blocking flag is a belt-and-suspenders guard on Unix.  On
+            # Windows we fall back to MSG_PEEK alone.
+            chunk = sock.recv(1, socket.MSG_PEEK | _PORTABLE_NONBLOCK_RECV)
             return bool(chunk)
         except (BlockingIOError, InterruptedError):
             return True
