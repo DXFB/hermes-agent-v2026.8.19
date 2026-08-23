@@ -84,6 +84,11 @@ const createBudgetedLoop = typeof sdk === 'undefined' ? undefined : sdk.createBu
 
 const ID = 'hermes-bots'
 const ROSTER_KEY = [ID, 'roster']
+// Bounded retries. `retry: true` keeps React Query in isLoading until the
+// first success, so a stalled profiles.list (live state.db write lock, SSH
+// flap) leaves the Bots sidebar on a spinner with no error card. The 5s
+// refetchInterval and the gateway-open effect already recover drops.
+const ROSTER_QUERY_RETRY = 2
 const ROUTINES_KEY = [ID, 'routines']
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const BOT_META_V1_KEY = 'bot-meta'
@@ -1849,12 +1854,7 @@ async function sweepBotProfileSessions() {
     // back to the active gateway's own profile list (local bots; remote
     // sources get covered by the next sweep once the roster cache exists).
     try {
-      const route = await activeBotRoute()
-      const res = await requestForBot(
-        route ? { name: route.profile, sourceScoped: true, route } : { name: 'default' },
-        'profiles.list',
-        {}
-      )
+      const res = await host.request('profiles.list', {})
       roster = Array.isArray(res?.profiles) ? res.profiles : []
     } catch {
       return
@@ -4115,15 +4115,12 @@ function useRoster() {
       // a write can only carry pre-write ui_meta. (Issue time is the
       // conservative bound — the server answered no earlier than this.)
       const issuedAt = Date.now()
-      // Rich rows (last_session, canonical_session, ui_meta, has_avatar)
-      // come from the ACTIVE gateway's profiles.list — the canonical Bot
-      // Chat is resolved server-side by NAME (the "Bot Chat" registry row),
-      // so the roster never sends session pointers.
-      const route = await activeBotRoute()
-      const activeBot = route
-        ? { name: route.profile, sourceScoped: true, route }
-        : { name: String(host.state.profile?.get?.() || 'default').trim() || 'default' }
-      const local = await requestForBot(activeBot, 'profiles.list', {})
+      // Rich rows come from the ACTIVE gateway's profiles.list. host.request
+      // is already that socket — do not wait on activeBotRoute() /
+      // host.profileRoutes() → refreshProfiles() (60s /api/profiles budget)
+      // or first paint sits on the spinner even after the write-lock fix.
+      // Other connections still arrive via host.agents() below.
+      const local = await host.request('profiles.list', {})
       // Newer backends inject the teammate-messaging protocol into every
       // session's system prompt (agent.bot_mode_protocol) — SOUL.md must not
       // carry a second copy. Older gateways lack the flag: keep appending.
@@ -4147,9 +4144,7 @@ function useRoster() {
     },
     refetchInterval: 5000,
     staleTime: 5000,
-    // Remote (SSH) gateways connect slowly and drop on sleep/wake; keep
-    // retrying instead of latching a terminal error card.
-    retry: true,
+    retry: ROSTER_QUERY_RETRY,
     retryDelay: attempt => Math.min(15000, 1000 * 2 ** attempt)
   })
 }
@@ -4679,6 +4674,37 @@ function botBackendProfileScope(route, fallbackProfile = 'default') {
   }
 
   return { connectionId: route.connectionId, profile: backendTargetProfile(route, fallbackProfile) }
+}
+
+/** Route of the window's currently active gateway/profile, or null.
+ *  useRoster and the hide-sweep call this before profiles.list. Missing it
+ *  is a ReferenceError that the Bots pane surfaces as "Roster unavailable".
+ *  Feature-detected: older hosts without profileRoutes stay on the unscoped
+ *  local door (null). */
+async function activeBotRoute() {
+  if (typeof host.profileRoutes !== 'function') {
+    return null
+  }
+
+  const profile = String(host.state.profile?.get?.() || 'default').trim() || 'default'
+  const connectionId = String(
+    host.state.connectionId?.get?.() ||
+    (typeof host.activeConnectionId === 'function' ? host.activeConnectionId() : '') ||
+    'local'
+  ).trim() || 'local'
+  let routes
+  try {
+    routes = await host.profileRoutes()
+  } catch {
+    // Route inventory is a read. A miss must not take down the Bots pane —
+    // requestForBot falls through to the active gateway's profiles.list.
+    return null
+  }
+  const route = (Array.isArray(routes) ? routes : []).find(
+    candidate => candidate?.connectionId === connectionId && candidate?.profile === profile
+  )
+
+  return route || null
 }
 
 /** Gateway RPC on the bot's OWN source. Source-scoped rows always use the
