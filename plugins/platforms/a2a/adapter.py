@@ -39,6 +39,7 @@ import select
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -50,6 +51,13 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+try:
+    import fcntl
+    _HAS_FCNTL = True
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+    _HAS_FCNTL = False
 
 from gateway.platforms.base import (
     BasePlatformAdapter,
@@ -97,6 +105,46 @@ _INBOUND_DEDUPE_MAX = 1024
 # so the push had nowhere to go).
 _ADAPTERS: "dict[int, weakref.ReferenceType[A2AAdapter]]" = {}
 _ADAPTERS_GUARD = threading.Lock()
+
+# ── Portable file-based locking for persistence transactions ──────────────
+# The load→merge→write cycle for context→peer and context→session maps is
+# NOT atomic without a lock: two concurrent writers each load the same
+# state, merge their own entry, and write — the second clobbers the first.
+# On Unix we use ``fcntl.flock()`` (advisory, per-fd, process-safe).
+# On Windows (no fcntl) the lock degrades to a best-effort no-op — the
+# atomic replace (``Path.replace()``) still prevents torn reads, and
+# single-gateway deployments have no concurrent writer.  The lock file is
+# ``<data-file>.lock`` alongside the JSON data file; created on demand.
+import contextlib
+
+@contextlib.contextmanager
+def _file_lock(lock_path: Path):
+    """Advisory file lock: serialises concurrent load-merge-write transactions.
+
+    On Unix, ``fcntl.flock(LOCK_EX)`` blocks until the lock is acquired.
+    On Windows / platforms without fcntl, this is a no-op (best-effort).
+    The lock is released when the context manager exits (even on exception).
+    """
+    if not _HAS_FCNTL:
+        yield
+        return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
 
 # ── Context→peer persistence ──────────────────────────────────────────────
 # _context_peers is otherwise in-memory only. A gateway restart wipes every
@@ -150,21 +198,32 @@ def _context_peers_path() -> Path:
 def _persist_context_peers(peers: Dict[str, str]) -> None:
     """Best-effort write-through of the context→peer map to disk (atomic).
 
-    Like context sessions, use the same restrictive 0o600 mode on the
-    temp file before replacement so the final path never inherits a
-    permissive umask.
+    Uses a unique temp file in the same directory (not a fixed .tmp suffix)
+    so concurrent writers never collide on the same temp path.  chmod 0o600
+    before the atomic replace so the final path never inherits a permissive
+    umask.
     """
     try:
         path = _context_peers_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            json.dump(peers, fh, ensure_ascii=False)
+        fd, tmp_path = tempfile.mkstemp(
+            suffix=".tmp", prefix="a2a_peers_", dir=str(path.parent)
+        )
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(path)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(peers, fh, ensure_ascii=False)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, str(path))
+        except BaseException:
+            # Clean up the temp file on any failure (including KeyboardInterrupt)
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
     except Exception:
         logger.debug("A2A: could not persist context peers", exc_info=True)
 
@@ -217,20 +276,28 @@ def _persist_context_sessions(sessions: Dict[str, dict]) -> None:
 
     The map carries durable session ids + user/chat ids — same exposure
     class as the peers file, so write 0600 (never inherit a permissive
-    umask). chmod the temp file BEFORE the atomic rename so the final
-    path never exists with looser perms.
+    umask).  Uses a unique temp file so concurrent writers never collide.
     """
     try:
         path = _context_sessions_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            json.dump(sessions, fh, ensure_ascii=False)
+        fd, tmp_path = tempfile.mkstemp(
+            suffix=".tmp", prefix="a2a_sessions_", dir=str(path.parent)
+        )
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(path)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(sessions, fh, ensure_ascii=False)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, str(path))
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
     except Exception:
         logger.debug("A2A: could not persist context sessions", exc_info=True)
 
@@ -624,6 +691,21 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             # directly — skip the socket write entirely (the client is gone).
             self.close_connection = True
             return
+        # Bounded final pre-write liveness probe: the last keepalive probe
+        # during _await_reply may have been seconds ago; a client that died
+        # in that window would silently lose the reply via TCP buffering.
+        # Probe once more before the write; route dead clients through the
+        # existing rescue and skip the socket write entirely.
+        #
+        # RESIDUAL RACE (do NOT claim elimination): a client that dies
+        # between THIS probe and the _json write is still lost here —
+        # the broad OSError catch below is the final safety net.  A stable
+        # delivery ID / application ACK protocol would close this gap but
+        # is explicitly future work (see design decision 4).
+        if not self._a2a_client_alive():
+            self.adapter._push_reply_after_client_gone(req_id, result)
+            self.close_connection = True
+            return
         try:
             self._json(200, result)
         except OSError:
@@ -839,9 +921,13 @@ class A2AAdapter(BasePlatformAdapter):
         # the on-disk state so a registration made with no live adapters
         # (e.g. a CLI/ACP process) is still persisted for the next gateway
         # start, and never clobber the disk map with an empty union.
-        disk = _load_context_peers()
-        disk.update(union)
-        _persist_context_peers(_merge_context_peers({}, disk))
+        # Serialise the load→merge→write cycle with a file lock so
+        # two concurrent registrations (e.g. two outbound a2a_call
+        # threads) don't clobber each other's disk state.
+        with _file_lock(_context_peers_path().with_suffix(".lock")):
+            disk = _load_context_peers()
+            disk.update(union)
+            _persist_context_peers(_merge_context_peers({}, disk))
 
     @classmethod
     def _register_context_session(cls, context_id: str, origin: dict) -> None:
@@ -880,10 +966,11 @@ class A2AAdapter(BasePlatformAdapter):
         # setdefault the direct entry too: with no live adapter in this
         # process (CLI/one-shot) union is empty, and the registration must
         # still land on disk for the next gateway start.
-        disk = _load_context_sessions()
-        disk.update(union)
-        disk.setdefault(context_id, dict(origin))
-        _persist_context_sessions(_merge_context_sessions({}, disk))
+        with _file_lock(_context_sessions_path().with_suffix(".lock")):
+            disk = _load_context_sessions()
+            disk.update(union)
+            disk.setdefault(context_id, dict(origin))
+            _persist_context_sessions(_merge_context_sessions({}, disk))
 
     @classmethod
     def _own_sender(cls) -> dict:
@@ -956,15 +1043,16 @@ class A2AAdapter(BasePlatformAdapter):
         gateway's OWN loopback endpoint instead of the calling gateway).
 
         The A2A v1.0 ``sender`` AgentName on the inbound message carries the
-        peer's real endpoint. Prefer a configured ``a2a_agents`` key match
+        peer's real endpoint.  Sender identity lives in the standard
+        ``metadata`` field (``a2a.sender``), not a non-standard top-level
+        key.  Prefer a configured ``a2a_agents`` key match
         (agentId/name), then a validated sender URL; otherwise return the
         authenticated identity unchanged (bearer-authenticated peers keep
         their token identity — they are already resolvable).
         """
         if not peer.startswith("ip:"):
             return peer
-        msg = params.get("message") if isinstance(params, dict) else None
-        sender = msg.get("sender") if isinstance(msg, dict) else None
+        sender = protocol.extract_sender(params)
         if not isinstance(sender, dict):
             return peer
         name = str(sender.get("agentId") or sender.get("name") or "").strip()
@@ -1509,7 +1597,8 @@ class A2AAdapter(BasePlatformAdapter):
             # wipes the in-memory map, and the wake self-post path (the task
             # notifier) bypasses this handler — so the disk copy is the only
             # thing that survives to the next start.
-            _persist_context_peers(_merge_context_peers(_load_context_peers(), {context_id: peer}))
+            with _file_lock(_context_peers_path().with_suffix(".lock")):
+                _persist_context_peers(_merge_context_peers(_load_context_peers(), {context_id: peer}))
         self._register_inline_push(task_id, params, agent=agent)
 
         if not agent.get("local", True):
@@ -1865,8 +1954,7 @@ class A2AAdapter(BasePlatformAdapter):
         over-ceiling values are clamped or rejected consistently.
         """
         _TIMEOUT_CEILING = _ORPHAN_TIMEOUT - _PATIENCE_MARGIN  # 270s
-        msg = params.get("message") if isinstance(params, dict) else None
-        sender = msg.get("sender") if isinstance(msg, dict) else None
+        sender = protocol.extract_sender(params)
         if isinstance(sender, dict):
             try:
                 t = float(sender.get("timeout") or 0)

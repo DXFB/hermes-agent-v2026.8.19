@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from plugins.platforms.a2a import adapter as adapter_mod
+from plugins.platforms.a2a import protocol
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -109,7 +110,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": 60.0}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": 60.0})},
         )
         assert result == 60.0
 
@@ -118,7 +119,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": float(_TIMEOUT_CEILING)}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": float(_TIMEOUT_CEILING)})},
         )
         assert result == float(_TIMEOUT_CEILING)
 
@@ -127,7 +128,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": 500.0}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": 500.0})},
         )
         assert result == float(_TIMEOUT_CEILING), (
             f"Over-ceiling 500.0 should clamp to {_TIMEOUT_CEILING}"
@@ -138,7 +139,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": 999999.0}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": 999999.0})},
         )
         assert result == float(_TIMEOUT_CEILING)
 
@@ -147,7 +148,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": 0}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": 0})},
         )
         assert result == 120.0
 
@@ -156,7 +157,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": -5.0}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": -5.0})},
         )
         assert result == 120.0
 
@@ -165,7 +166,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": None}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": None})},
         )
         assert result == 120.0
 
@@ -174,7 +175,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": float("nan")}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": float("nan")})},
         )
         assert result == 120.0
 
@@ -183,7 +184,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": float("inf")}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": float("inf")})},
         )
         assert result == 120.0
 
@@ -192,7 +193,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": float("-inf")}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": float("-inf")})},
         )
         assert result == 120.0
 
@@ -201,7 +202,7 @@ class TestPatienceForTimeoutCeiling:
         adapter = _bare_adapter()
         result = _patience_for(
             adapter,
-            {"message": {"sender": {"timeout": "not-a-number"}}},
+            {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"timeout": "not-a-number"})},
         )
         assert result == 120.0
 

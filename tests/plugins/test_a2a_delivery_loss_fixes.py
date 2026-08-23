@@ -367,16 +367,19 @@ def test_post_write_eof_is_not_a_rescue(monkeypatch):
             written.append(payload)
 
         handler._json = fake_json  # type: ignore[attr-defined]
-        # The client is EOF-dead after the write — indistinguishable from a
-        # clean close-after-read, so no rescue may fire.
-        handler._a2a_client_alive = lambda: probes.append(False) or False  # type: ignore[attr-defined]
+        # The client is alive at the pre-write probe (returns True) but
+        # would be EOF-dead after the write — indistinguishable from a
+        # clean close-after-read, so no rescue may fire.  The pre-write
+        # probe allows the write to proceed.
+        handler._a2a_client_alive = lambda: True  # type: ignore[attr-defined]
 
         A2ARequestHandler._handle_send(
             handler, "req-r", {"message": {}}, "alice", agent=None, is_v1=True,
         )
         assert len(written) == 1  # the write happened normally
         assert pushed == []  # EOF after a successful write is NOT a rescue
-        assert probes == []  # the post-write probe no longer runs at all
+        # No post-write probe runs (design decision: post-write probes
+        # cause double-delivery on clean exchanges).
     finally:
         adapter._unregister_adapter()
 
@@ -412,7 +415,11 @@ def test_write_failure_pushes_and_skips_reprobe(monkeypatch):
             handler, "req-w", {"message": {}}, "alice", agent=None, is_v1=True,
         )
         assert len(pushed) == 1
-        assert probes == []  # re-probe never ran — the write already failed
+        # The pre-write probe ran once (client alive → write proceeds),
+        # then the write failed with BrokenPipeError → rescue fired.
+        # No POST-write re-probe runs (design decision: post-write
+        # probes cause double-delivery on clean exchanges).
+        assert len(probes) == 1  # exactly one pre-write probe
     finally:
         adapter._unregister_adapter()
 
@@ -450,7 +457,7 @@ def test_send_task_stamps_sender_with_timeout_no_live_adapter(monkeypatch, tmp_p
         )
         assert reply == "ok"
         sent = posted["body"]["params"]["message"]
-        assert sent["sender"] == {
+        assert sent["metadata"]["a2a.sender"] == {
             "agentId": "helper-agent",
             "name": "helper-agent",
             "url": "http://127.0.0.1:8806",

@@ -284,12 +284,10 @@ class TestConfiguredPeerAuthRetained:
         )
 
         params = {
-            "message": {
-                "sender": {
-                    "url": "http://192.168.1.100:9901",
-                    "agentId": "unknown-agent",
-                },
-            },
+            "message": protocol.text_message(
+                protocol.ROLE_USER, "test",
+                sender={"url": "http://192.168.1.100:9901", "agentId": "unknown-agent"},
+            ),
         }
 
         result = adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-test")
@@ -315,11 +313,10 @@ class TestConfiguredPeerAuthRetained:
         # Same host but different port — acceptable (host in config) but no
         # exact URL match → returns the URL string as-is.
         params = {
-            "message": {
-                "sender": {
-                    "url": "http://192.168.1.100:9999",
-                },
-            },
+            "message": protocol.text_message(
+                protocol.ROLE_USER, "test",
+                sender={"url": "http://192.168.1.100:9999"},
+            ),
         }
 
         result = adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-test")
@@ -343,12 +340,10 @@ class TestConfiguredPeerAuthRetained:
         )
 
         params = {
-            "message": {
-                "sender": {
-                    "agentId": "my-coder",
-                    "url": "http://localhost:9902",
-                },
-            },
+            "message": protocol.text_message(
+                protocol.ROLE_USER, "test",
+                sender={"agentId": "my-coder", "url": "http://localhost:9902"},
+            ),
         }
 
         result = adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-test")
@@ -357,7 +352,7 @@ class TestConfiguredPeerAuthRetained:
     def test_non_ip_identity_not_refined(self, monkeypatch):
         """Bearer-authenticated identities (not ip:) are not refined."""
         adapter = _bare_adapter()
-        params = {"message": {"sender": {"agentId": "bearer-peer"}}}
+        params = {"message": protocol.text_message(protocol.ROLE_USER, "test", sender={"agentId": "bearer-peer"})}
         result = adapter._refine_peer_identity("bearer-peer", params, "ctx-test")
         assert result == "bearer-peer"
 
@@ -737,12 +732,10 @@ class TestResolvePeerAuthHeaderChain:
         # Step 1: _refine_peer_identity resolves URL to config key
         adapter = _bare_adapter()
         params = {
-            "message": {
-                "sender": {
-                    "url": "http://192.168.1.100:9902",
-                    "agentId": "unknown-agent",
-                },
-            },
+            "message": protocol.text_message(
+                protocol.ROLE_USER, "test",
+                sender={"url": "http://192.168.1.100:9902", "agentId": "unknown-agent"},
+            ),
         }
         refined = adapter._refine_peer_identity("ip:127.0.0.1", params, "ctx-chain")
         assert refined == "my-coder"

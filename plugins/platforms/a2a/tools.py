@@ -531,11 +531,15 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
     if mode not in ("all", "first", "best"):
         mode = "all"
 
-    # Fan-out
+    # Fan-out — each peer gets its own distinct child context ID so
+    # concurrent peers cannot overwrite one context-to-peer or
+    # context-to-origin owner.  The caller's ``context_id`` is a
+    # parent/correlation context only and is NOT reused as the
+    # peer-owned conversation context.
     results: list[tuple[str, str]] = []
     with ThreadPoolExecutor(max_workers=min(len(matches), _ORCHESTRATE_MAX_WORKERS)) as pool:
         futures = {
-            pool.submit(_call_peer_sync, name, entry, message, context_id): name
+            pool.submit(_call_peer_sync, name, entry, message, protocol.new_context_id()): name
             for name, entry in matches
         }
         for fut in as_completed(futures):
@@ -667,7 +671,7 @@ _TOOL_DEFINITIONS: dict[str, _ToolSchema] = {
                     "capability": {"type": "string", "description": "Capability to match (e.g. 'research', 'code') or '*' for all peers."},
                     "message": {"type": "string", "description": "The task to send to all matching peers."},
                     "mode": {"type": "string", "enum": ["all", "first", "best"], "description": "How to aggregate results. Default: 'all'."},
-                    "context_id": {"type": "string", "description": "Optional: shared context id for all peers."},
+                    "context_id": {"type": "string", "description": "Optional: parent/correlation context id for tracing (not reused as the peer conversation context — each peer gets a distinct child context)."},
                 },
                 "required": ["capability", "message"],
             },

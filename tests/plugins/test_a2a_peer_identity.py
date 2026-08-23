@@ -35,9 +35,7 @@ def _bare_adapter() -> A2AAdapter:
 
 
 def _sender_message(text: str = "hello", **sender) -> dict:
-    msg = protocol.text_message(protocol.ROLE_USER, text, context_id="ctx-peer-1")
-    if sender:
-        msg["sender"] = sender
+    msg = protocol.text_message(protocol.ROLE_USER, text, context_id="ctx-peer-1", sender=sender if sender else None)
     return msg
 
 
@@ -51,12 +49,12 @@ def test_text_message_stamps_sender():
         protocol.ROLE_USER, "hi", context_id="ctx-1",
         sender={"agentId": "peer-a", "name": "peer-a", "url": "http://127.0.0.1:8802"},
     )
-    assert msg["sender"] == {
+    assert msg["metadata"]["a2a.sender"] == {
         "agentId": "peer-a", "name": "peer-a", "url": "http://127.0.0.1:8802",
     }
     # Without sender, the message shape is unchanged (v0.3 peers etc.).
     bare = protocol.text_message(protocol.ROLE_USER, "hi", context_id="ctx-1")
-    assert "sender" not in bare
+    assert "metadata" not in bare
 
 
 def test_sender_identity_includes_port():
@@ -244,7 +242,7 @@ def test_push_out_of_band_hits_refined_peer_url(monkeypatch, tmp_path):
         assert sent_msg["contextId"] == "ctx-roundtrip-1"
         # The pushed message itself carries the sender so the receiving
         # gateway can register OUR real endpoint for any follow-up push.
-        assert sent_msg["sender"]["url"] == adapter._sender_identity()["url"]
+        assert sent_msg["metadata"]["a2a.sender"]["url"] == adapter._sender_identity()["url"]
     finally:
         adapter._unregister_adapter()
 
@@ -319,8 +317,8 @@ def test_send_task_stamps_sender_on_outbound(monkeypatch, tmp_path):
         )
         assert reply == "ok"
         sent = posted["body"]["params"]["message"]
-        assert sent["sender"]["agentId"] == adapter.agent_name
-        assert sent["sender"]["url"] == adapter._sender_identity()["url"]
+        assert sent["metadata"]["a2a.sender"]["agentId"] == adapter.agent_name
+        assert sent["metadata"]["a2a.sender"]["url"] == adapter._sender_identity()["url"]
     finally:
         adapter._unregister_adapter()
 
