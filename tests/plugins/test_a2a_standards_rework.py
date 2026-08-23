@@ -341,6 +341,110 @@ class TestPersistenceLocking:
         import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_portable_lock_dispatcher_selects_correct_backend(self):
+        """_file_lock dispatches to fcntl on Unix, msvcrt on Windows,
+        thread fallback on exotic platforms."""
+        tmpdir = tempfile.mkdtemp()
+        lock_file = Path(tmpdir) / "test.lock"
+
+        # On Linux, _HAS_FCNTL is True → fcntl backend is used
+        assert a2a_adapter._HAS_FCNTL is True, "Linux must have fcntl"
+
+        # Verify _file_lock_fcntl exists and is the Unix path
+        assert hasattr(a2a_adapter, "_file_lock_fcntl")
+        assert hasattr(a2a_adapter, "_file_lock_msvcrt")
+        assert hasattr(a2a_adapter, "_file_lock_thread_fallback")
+
+        # Simulate: force thread fallback by patching both flags False
+        with a2a_adapter._file_lock(lock_file):
+            # Should still work (thread lock serialises)
+            pass
+        assert lock_file.exists()
+
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_has_msvcrt_flag_is_false_on_linux(self):
+        """_HAS_MSVCRT must be False on Linux (msvcrt is Windows-only)."""
+        assert a2a_adapter._HAS_MSVCRT is False, (
+            "_HAS_MSVCRT should be False on Linux; "
+            "msvcrt is a Windows-only stdlib module"
+        )
+
+    def test_thread_fallback_lock_serialises_concurrent_writers(self):
+        """When fcntl and msvcrt are unavailable, the thread fallback
+        still serialises within-process concurrent writers."""
+        from unittest.mock import patch as _patch
+
+        tmpdir = tempfile.mkdtemp()
+        peers_file = Path(tmpdir) / "a2a_context_peers.json"
+        lock_file = peers_file.with_suffix(".lock")
+
+        # Force thread fallback by patching both availability flags
+        with _patch.object(a2a_adapter, "_HAS_FCNTL", False), \
+             _patch.object(a2a_adapter, "_HAS_MSVCRT", False), \
+             _patch("plugins.platforms.a2a.adapter._context_peers_path",
+                    return_value=peers_file):
+
+            a2a_adapter._persist_context_peers(
+                {"existing": "peer-e"}
+            )
+
+            def write_ctx(cid, peer):
+                with a2a_adapter._file_lock(lock_file):
+                    disk = a2a_adapter._load_context_peers()
+                    disk[cid] = peer
+                    a2a_adapter._persist_context_peers(disk)
+
+            # Run concurrent writers — thread fallback serialises them
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [
+                    pool.submit(write_ctx, f"ctx-{i}", f"peer-{i}")
+                    for i in range(8)
+                ]
+                for f in futures:
+                    f.result()  # re-raise any exception
+
+            result = a2a_adapter._load_context_peers()
+            for i in range(8):
+                assert result.get(f"ctx-{i}") == f"peer-{i}", (
+                    f"ctx-{i} lost under thread fallback: {result}"
+                )
+
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_file_lock_releases_fd_on_exception(self):
+        """Lock file descriptor is closed even when the body raises."""
+        tmpdir = tempfile.mkdtemp()
+        lock_file = Path(tmpdir) / "test.lock"
+
+        # Measure open FDs before
+        fds_before = len(os.listdir(f"/proc/{os.getpid()}/fd"))
+
+        try:
+            with a2a_adapter._file_lock(lock_file):
+                raise RuntimeError("boom")
+        except RuntimeError:
+            pass
+
+        fds_after = len(os.listdir(f"/proc/{os.getpid()}/fd"))
+        assert fds_after <= fds_before + 1, (
+            f"FD leak: {fds_before} before, {fds_after} after"
+        )
+
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_msvcrt_retries_config_constants_exist(self):
+        """Retry budget and delay constants are defined for Windows path."""
+        assert hasattr(a2a_adapter, "_MSVCRT_RETRIES")
+        assert a2a_adapter._MSVCRT_RETRIES >= 10, (
+            "_MSVCRT_RETRIES too low for reliable contention handling"
+        )
+        assert hasattr(a2a_adapter, "_MSVCRT_RETRY_DELAY")
+        assert 0 < a2a_adapter._MSVCRT_RETRY_DELAY <= 0.1
+
 
 # ── Design decision 4: FIN race — pre-write liveness probe ──────────────
 

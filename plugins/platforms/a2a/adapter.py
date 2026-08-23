@@ -59,6 +59,13 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
     _HAS_FCNTL = False
 
+try:
+    import msvcrt
+    _HAS_MSVCRT = True
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+    _HAS_MSVCRT = False
+
 from gateway.platforms.base import (
     BasePlatformAdapter,
     MessageEvent,
@@ -111,23 +118,45 @@ _ADAPTERS_GUARD = threading.Lock()
 # NOT atomic without a lock: two concurrent writers each load the same
 # state, merge their own entry, and write — the second clobbers the first.
 # On Unix we use ``fcntl.flock()`` (advisory, per-fd, process-safe).
-# On Windows (no fcntl) the lock degrades to a best-effort no-op — the
-# atomic replace (``Path.replace()``) still prevents torn reads, and
-# single-gateway deployments have no concurrent writer.  The lock file is
-# ``<data-file>.lock`` alongside the JSON data file; created on demand.
+# On Windows we use ``msvcrt.locking()`` (advisory, per-fd, process-safe).
+# On platforms with neither (unlikely), a threading lock provides
+# within-process serialisation only — sufficient for single-gateway
+# deployments.  The lock file is ``<data-file>.lock`` alongside the JSON
+# data file; created on demand.
 import contextlib
+import threading
+
+# In-process fallback when no OS-level file lock is available.
+_THREAD_FALLBACK_LOCK = threading.Lock()
+
+# Retry budget for Windows msvcrt.locking transient failures (another
+# process holds the lock momentarily).  Each retry sleeps 10ms.
+_MSVCRT_RETRIES = 50
+_MSVCRT_RETRY_DELAY = 0.01
+
 
 @contextlib.contextmanager
 def _file_lock(lock_path: Path):
-    """Advisory file lock: serialises concurrent load-merge-write transactions.
+    """Portable advisory file lock: serialises concurrent load→merge→write
+    transactions across threads AND processes.
 
     On Unix, ``fcntl.flock(LOCK_EX)`` blocks until the lock is acquired.
-    On Windows / platforms without fcntl, this is a no-op (best-effort).
+    On Windows, ``msvcrt.locking(LOCK_EX)`` retries with back-off until
+    the lock is acquired.
+    On platforms with neither (fallback), a threading lock provides
+    within-process serialisation only.
     The lock is released when the context manager exits (even on exception).
     """
-    if not _HAS_FCNTL:
-        yield
-        return
+    if _HAS_FCNTL:
+        yield from _file_lock_fcntl(lock_path)
+    elif _HAS_MSVCRT:
+        yield from _file_lock_msvcrt(lock_path)
+    else:
+        yield from _file_lock_thread_fallback(lock_path)
+
+
+def _file_lock_fcntl(lock_path: Path):
+    """Unix file lock via fcntl.flock(2)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = None
     try:
@@ -144,6 +173,51 @@ def _file_lock(lock_path: Path):
                 os.close(fd)
             except OSError:
                 pass
+
+
+def _file_lock_msvcrt(lock_path: Path):
+    """Windows file lock via msvcrt.locking.
+
+    msvcrt.locking() locks exactly one byte (at offset 0).  It raises
+    OSError on transient contention (errno EACCES or EAGAIN), so we
+    retry with exponential-ish back-off up to _MSVCRT_RETRIES times
+    before giving up — avoids false negatives when two gateways pulse
+    at the same instant.
+    """
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        for attempt in range(_MSVCRT_RETRIES):
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[union-attr]
+                break
+            except OSError:
+                if attempt == _MSVCRT_RETRIES - 1:
+                    raise
+                time.sleep(_MSVCRT_RETRY_DELAY)
+        yield
+    finally:
+        if fd is not None:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[union-attr]
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _file_lock_thread_fallback(lock_path: Path):
+    """Thread-only fallback for platforms with neither fcntl nor msvcrt.
+
+    Provides within-process serialisation via a threading.Lock.  Does NOT
+    protect against concurrent OS processes — acceptable for single-gateway
+    deployments where only threads contend on the same data file.
+    """
+    with _THREAD_FALLBACK_LOCK:
+        yield
 
 
 # ── Context→peer persistence ──────────────────────────────────────────────
