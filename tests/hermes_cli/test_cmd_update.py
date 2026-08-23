@@ -375,6 +375,45 @@ class TestCmdUpdateBranchFallback:
         captured = capsys.readouterr()
         assert "Already up to date!" not in captured.out
 
+    @patch("shutil.which", return_value=None)
+    @patch("subprocess.run")
+    def test_fork_upstream_pull_failure_exits_nonzero(
+        self, mock_run, _mock_which, mock_args, capsys
+    ):
+        """A failed upstream pull must abort the update with a non-zero exit.
+
+        Complements test_fork_upstream_sync_that_moves_head_runs_post_update_steps
+        (#73679, the *successful* sync path). This is the inverse: when
+        ``_sync_with_upstream_if_needed`` reports failure (a failed fetch or
+        ``pull --ff-only`` — e.g. the fork diverged and cannot fast-forward),
+        the run must NOT fall through to the "Already up to date!" no-op with
+        exit 0. Otherwise Desktop / CI read exit 0, report "update complete",
+        and the user never learns the pull failed and HEAD never advanced.
+        """
+        from hermes_cli import main as hm
+
+        mock_run.side_effect = _make_run_side_effect(
+            branch="main", verify_ok=True, commit_count="0"
+        )
+
+        with patch.object(
+            hm,
+            "_get_origin_url",
+            return_value="https://github.com/example/hermes-agent.git",
+        ), patch.object(
+            hm, "_sync_with_upstream_if_needed", return_value=False
+        ) as sync_mock:
+            with pytest.raises(SystemExit) as exit_info:
+                cmd_update(mock_args)
+
+        # Non-zero exit: the failed pull is reported as a failure, not success.
+        assert exit_info.value.code != 0
+        sync_mock.assert_called_once()
+        captured = capsys.readouterr()
+        # The no-op success message must NOT appear on a failed pull.
+        assert "Already up to date!" not in captured.out
+        assert "Update failed" in captured.out
+
     def test_update_non_interactive_runs_safe_config_migrations(self, mock_args, capsys):
         """Dashboard/web updates apply non-interactive migrations before restart."""
         with patch("shutil.which", return_value=None), patch(
