@@ -94,6 +94,19 @@ def _resolve_target(arg_to: Optional[str]) -> Optional[str]:
     return None
 
 
+def _invalid_whatsapp_mentions(mentions: list[str]) -> list[str]:
+    """Return mention values that cannot identify a WhatsApp participant."""
+    from gateway.whatsapp_identity import to_whatsapp_jid
+
+    invalid: list[str] = []
+    for mention in mentions:
+        jid = to_whatsapp_jid(mention)
+        user, separator, domain = jid.partition("@")
+        if not separator or not user.isdigit() or domain not in {"s.whatsapp.net", "lid"}:
+            invalid.append(mention)
+    return invalid
+
+
 def _emit_result(
     result_json: str,
     *,
@@ -360,6 +373,14 @@ def cmd_send(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(_USAGE_EXIT)
+    invalid_mentions = _invalid_whatsapp_mentions(mentions) if mentions else []
+    if invalid_mentions:
+        print(
+            "hermes send: invalid --mention value(s): "
+            f"{', '.join(invalid_mentions)}. Use a phone number or participant JID.",
+            file=sys.stderr,
+        )
+        sys.exit(_USAGE_EXIT)
 
     message = _read_message_body(
         getattr(args, "message", None),
@@ -428,7 +449,7 @@ def register_send_subparser(subparsers) -> argparse.ArgumentParser:
             "  echo \"RAM 92%\" | hermes send --to telegram:-1001234567890\n"
             "  hermes send --to discord:#ops --file /tmp/report.md\n"
             "  hermes send --to slack:#eng --subject \"[CI]\" --file build.log\n"
-            "  hermes send --to whatsapp:GROUP@g.us --mention 15551234567 \"@Alex hello\"\n"
+            "  hermes send --to whatsapp:GROUP@g.us --mention 15551234567 \"@15551234567 hello\"\n"
             "  hermes send --to telegram \"MEDIA:/tmp/chart.png\"   # send a media attachment\n"
             "  hermes send --list                  # all platforms\n"
             "  hermes send --list telegram         # filter by platform\n"
@@ -489,7 +510,8 @@ def register_send_subparser(subparsers) -> argparse.ArgumentParser:
         metavar="PHONE_OR_JID",
         help=(
             "WhatsApp only: add a native participant mention. Repeat for "
-            "multiple recipients; bare phone numbers are normalized to JIDs."
+            "multiple recipients; bare phone numbers are normalized to JIDs. "
+            "Include each matching @<number> near the start of the message text."
         ),
     )
 

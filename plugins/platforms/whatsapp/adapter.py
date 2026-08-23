@@ -1715,8 +1715,8 @@ def _normalize_outbound_mentions(mentions: Any) -> list[str]:
     """
     if not isinstance(mentions, (list, tuple)):
         return []
-    seen = set()
-    out = []
+    seen: set[str] = set()
+    out: list[str] = []
     for candidate in mentions:
         if not isinstance(candidate, str):
             continue
