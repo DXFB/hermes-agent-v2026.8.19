@@ -578,9 +578,32 @@ class TestRealLoopbackPath:
         monkeypatch.setattr(protocol, "persist_message", lambda *a, **kw: None)
         return adapter, loop
 
+    @staticmethod
+    def _drain_loop(loop):
+        """Cancel pending tasks and close the loop without RuntimeWarning.
+
+        ``_push_loopback_in_process`` schedules ``handle_message`` via
+        ``run_coroutine_threadsafe`` on a non-running loop.  Closing the
+        loop directly would trigger *coroutine was never awaited* because
+        the loop's ``close`` drains ``_ready`` which still holds the
+        pending callback.  We run one iteration to create the Task from
+        the callback, cancel the Task, run one more iteration to finalize
+        the cancellation, then close cleanly.
+        """
+        # Pass 1: process the Handle callback that run_coroutine_threadsafe
+        # placed in _ready — this creates the asyncio Task from the coroutine.
+        if loop._ready:
+            loop._run_once()
+        for task in asyncio.all_tasks(loop):
+            task.cancel()
+        # Pass 2: finalize the cancellation so the Task is properly done
+        # and won't warn on destruction.
+        if loop._ready:
+            loop._run_once()
+        loop.close()
+
     def test_fire_and_forget_real_path_completes_task(self, monkeypatch):
         """Real _prepare_task + _finalize_task: fire-and-forget reaches COMPLETED."""
-        import warnings
         adapter, loop = self._make_real_adapter(monkeypatch)
         captured_ids: list[str] = []
         original_create = adapter.tasks.create
@@ -590,16 +613,12 @@ class TestRealLoopbackPath:
             return rec
         adapter.tasks.create = _capture_create
         try:
-            # The event loop isn't running, so run_coroutine_threadsafe schedules
-            # handle_message but it never executes — suppress the expected warning.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                adapter._push_loopback_in_process(
-                    "ctx-real-loop-ff", "ip:127.0.0.1", "fire-and-forget text",
-                    want_reply=False,
-                )
+            adapter._push_loopback_in_process(
+                "ctx-real-loop-ff", "ip:127.0.0.1", "fire-and-forget text",
+                want_reply=False,
+            )
         finally:
-            loop.close()
+            self._drain_loop(loop)
 
         # The real _prepare_task created a task in TaskStore; _finalize_task
         # must have transitioned it to COMPLETED.
@@ -619,7 +638,6 @@ class TestRealLoopbackPath:
 
     def test_want_reply_real_path_stays_pending(self, monkeypatch):
         """Real _prepare_task: want_reply=True leaves task pending (not finalized)."""
-        import warnings
         adapter, loop = self._make_real_adapter(monkeypatch)
         captured_ids: list[str] = []
         original_create = adapter.tasks.create
@@ -629,14 +647,12 @@ class TestRealLoopbackPath:
             return rec
         adapter.tasks.create = _capture_create
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                adapter._push_loopback_in_process(
-                    "ctx-real-loop-reply", "ip:127.0.0.1", "reply text",
-                    want_reply=True,
-                )
+            adapter._push_loopback_in_process(
+                "ctx-real-loop-reply", "ip:127.0.0.1", "reply text",
+                want_reply=True,
+            )
         finally:
-            loop.close()
+            self._drain_loop(loop)
 
         # With want_reply=True, _finalize_task must NOT be called.
         # TaskStore record must remain in a non-terminal state (WORKING,
