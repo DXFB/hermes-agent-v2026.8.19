@@ -1,0 +1,13 @@
+## Description
+This PR adds complete pt-BR (Brazilian Portuguese) localization to the Hermes Agent desktop application.
+It translates all UI panels, settings, modals, keybinds, plugins, notifications, and constants.
+
+## Changes Made
+- Added and fully localized the `pt-BR` dictionary (`pt-br.ts`).
+- Added matching constants in `constants.ts`.
+- Fixed the IPC bridge translucency check in `preload.ts` by adding fallback blocks to prevent crash scenarios on uninitialized window contexts.
+- Updated `dev-mock.mjs` path resolution for the Electron binary on Windows (`.exe` suffix).
+- Exported properly in `catalog.ts`.
+
+## Validation
+TypeScript compilation (`tsc -p apps/desktop --noEmit`) passes with no structural errors.
