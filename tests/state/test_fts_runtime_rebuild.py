@@ -271,7 +271,7 @@ class TestRuntimeFtsRebuild:
         assert any("needle" in (row.get("snippet") or "") for row in results)
         assert db._fts_stale is True
 
-    def test_search_messages_fails_open_after_fts_corruption(self, db, tmp_path):
+    def test_search_messages_fails_open_after_fts_corruption(self, db, tmp_path, monkeypatch):
         """A read-only session that only SEARCHES (no write after corruption)
         must self-heal too. The MATCH read raises the corruption class
         (DatabaseError / 'fts5: corrupt structure record'), NOT the
@@ -280,6 +280,14 @@ class TestRuntimeFtsRebuild:
         """
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable in this build")
+
+        # The macOS pytest sandbox blocks proc_pidinfo, so the real scan
+        # reports "unknown holder" and defers the very maintenance this
+        # test must observe. On CI (Linux) the real scan returns [].
+        monkeypatch.setattr(
+            SessionDB, "_foreign_state_db_holders", lambda self: []
+        )
+
         db.create_session("s1", source="test")
         db.append_message("s1", "user", "a searchable needle here")
 
@@ -295,7 +303,7 @@ class TestRuntimeFtsRebuild:
         assert results  # non-empty: canonical LIKE fallback matched the query
         assert any("needle" in (r.get("snippet") or "") for r in results)
 
-    def test_trigram_search_fails_open_after_fts_corruption(self, db, tmp_path):
+    def test_trigram_search_fails_open_after_fts_corruption(self, db, tmp_path, monkeypatch):
         """The CJK/trigram MATCH branch has the same read-corruption exposure
         as the main FTS5 branch: it caught only OperationalError (query
         syntax), so a corrupt trigram shadow table raised DatabaseError
@@ -304,6 +312,14 @@ class TestRuntimeFtsRebuild:
         """
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable in this build")
+
+        # The macOS pytest sandbox blocks proc_pidinfo, so the real scan
+        # reports "unknown holder" and defers the very maintenance this
+        # test must observe. On CI (Linux) the real scan returns [].
+        monkeypatch.setattr(
+            SessionDB, "_foreign_state_db_holders", lambda self: []
+        )
+
         if not db._trigram_available:
             pytest.skip("trigram tokenizer unavailable in this build")
         db.create_session("s1", source="test")
@@ -322,10 +338,18 @@ class TestRuntimeFtsRebuild:
 
 
     def test_corruption_stays_detached_until_explicit_offline_repair(
-        self, db, tmp_path
+        self, db, tmp_path, monkeypatch
     ):
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable in this build")
+
+        # The macOS pytest sandbox blocks proc_pidinfo, so the real scan
+        # reports "unknown holder" and defers the very maintenance this
+        # test must observe. On CI (Linux) the real scan returns [].
+        monkeypatch.setattr(
+            SessionDB, "_foreign_state_db_holders", lambda self: []
+        )
+
         db_path = tmp_path / "state.db"
         db.create_session("s1", source="test")
         db.append_message("s1", "user", "seed")
@@ -545,6 +569,14 @@ class TestRuntimeFtsRebuild:
         """
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable in this build")
+
+        # The macOS pytest sandbox blocks proc_pidinfo, so the real scan
+        # reports "unknown holder" and defers the very maintenance this
+        # test must observe. On CI (Linux) the real scan returns [].
+        monkeypatch.setattr(
+            SessionDB, "_foreign_state_db_holders", lambda self: []
+        )
+
         db_path = tmp_path / "state.db"
         db.create_session("s1", source="test")
         db.append_message("s1", "user", "seed")
@@ -568,6 +600,14 @@ class TestRuntimeFtsRebuild:
         except sqlite3.OperationalError as exc:
             raw.close()
             pytest.skip(f"required FTS tokenizer unavailable: {exc}")
+
+        # The macOS pytest sandbox blocks proc_pidinfo, so the real scan
+        # reports "unknown holder" and defers the very maintenance this
+        # test must observe. On CI (Linux) the real scan returns [].
+        monkeypatch.setattr(
+            SessionDB, "_foreign_state_db_holders", lambda self: []
+        )
+
         raw.commit()
         raw.close()
 
