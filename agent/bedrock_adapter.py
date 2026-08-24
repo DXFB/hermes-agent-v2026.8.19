@@ -27,6 +27,7 @@ the same Converse API integration in TypeScript via ``@aws-sdk/client-bedrock``.
 Requires: ``boto3`` (optional dependency — only needed when using the Bedrock provider).
 """
 
+import base64
 import json
 import logging
 import os
@@ -851,6 +852,21 @@ def convert_messages_to_converse(
 
         if role == "assistant":
             content_blocks = []
+            # Bedrock may return opaque encrypted reasoning instead of text.
+            # Preserve the payload in the provider-neutral reasoning_details
+            # envelope so the next tool turn can replay it byte-for-byte.
+            for detail in (msg.get("reasoning_details") or []):
+                if not isinstance(detail, dict) or detail.get("type") != "redacted_thinking":
+                    continue
+                encoded = detail.get("data") or detail.get("redactedContentBase64")
+                if not isinstance(encoded, str) or not encoded:
+                    continue
+                try:
+                    redacted = base64.b64decode(encoded, validate=True)
+                except (ValueError, TypeError):
+                    continue
+                content_blocks.append({"reasoningContent": {"redactedContent": redacted}})
+
             # Convert text content
             if isinstance(content, str) and content.strip():
                 content_blocks.append({"text": content})
@@ -946,6 +962,7 @@ def normalize_converse_response(response: Dict) -> SimpleNamespace:
 
     text_parts = []
     reasoning_parts = []
+    reasoning_details = []
     tool_calls = []
 
     for block in content_blocks:
@@ -957,6 +974,19 @@ def normalize_converse_response(response: Dict) -> SimpleNamespace:
                 thinking_text = reasoning.get("text", "")
                 if thinking_text:
                     reasoning_parts.append(str(thinking_text))
+                redacted = reasoning.get("redactedContent")
+                if redacted is not None:
+                    if isinstance(redacted, (bytes, bytearray)):
+                        encoded = base64.b64encode(bytes(redacted)).decode("ascii")
+                    elif isinstance(redacted, str):
+                        encoded = redacted
+                    else:
+                        encoded = None
+                    if encoded:
+                        reasoning_details.append({
+                            "type": "redacted_thinking",
+                            "data": encoded,
+                        })
         elif "toolUse" in block:
             tu = block["toolUse"]
             tool_calls.append(SimpleNamespace(
@@ -974,6 +1004,7 @@ def normalize_converse_response(response: Dict) -> SimpleNamespace:
         content="\n".join(text_parts) if text_parts else None,
         tool_calls=tool_calls if tool_calls else None,
         reasoning_content="\n\n".join(reasoning_parts) if reasoning_parts else None,
+        reasoning_details=reasoning_details or None,
     )
 
     # Build usage stats. Converse's inputTokens excludes cache read/write
@@ -1070,6 +1101,7 @@ def stream_converse_with_callbacks(
     """
     text_parts: List[str] = []
     reasoning_parts: List[str] = []
+    reasoning_details: List[Dict[str, Any]] = []
     tool_calls: List[SimpleNamespace] = []
     current_tool: Optional[Dict] = None
     current_text_buffer: List[str] = []
@@ -1128,6 +1160,19 @@ def stream_converse_with_callbacks(
                         reasoning_parts.append(str(thinking_text))
                         if on_reasoning_delta:
                             on_reasoning_delta(thinking_text)
+                    redacted = reasoning.get("redactedContent")
+                    if redacted is not None:
+                        if isinstance(redacted, (bytes, bytearray)):
+                            encoded = base64.b64encode(bytes(redacted)).decode("ascii")
+                        elif isinstance(redacted, str):
+                            encoded = redacted
+                        else:
+                            encoded = None
+                        if encoded:
+                            reasoning_details.append({
+                                "type": "redacted_thinking",
+                                "data": encoded,
+                            })
 
         elif "contentBlockStop" in event:
             if current_tool is not None:
@@ -1169,6 +1214,7 @@ def stream_converse_with_callbacks(
         content="\n".join(text_parts) if text_parts else None,
         tool_calls=tool_calls if tool_calls else None,
         reasoning_content="\n\n".join(reasoning_parts) if reasoning_parts else None,
+        reasoning_details=reasoning_details or None,
     )
 
     input_tokens = usage_data.get("inputTokens", 0)
