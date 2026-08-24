@@ -11,7 +11,7 @@
  */
 
 import { findGroup } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree, revealTreePane } from '@/components/pane-shell/tree/store'
+import { $activeTreeGroup, $layoutTree, isEphemeralPane, PREVIEW_TILE_PANE_NAMESPACE, revealTreePane } from '@/components/pane-shell/tree/store'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
@@ -70,8 +70,6 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
   return <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
 }
 
-const PREVIEW_TILE_PREFIX = 'preview-tile'
-
 /** Keep pane contributions mirroring `$previewTabs`, keep the store's selection
  *  and the tree's active pane agreeing, and front a tile when its tab is
  *  selected. Call once from the root. */
@@ -87,7 +85,7 @@ export function watchPreviewTiles(): void {
     const tabId = $rightRailActiveTabId.get()
 
     if (tabId && targetFor(tabId)) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+      revealTreePane(`${PREVIEW_TILE_PANE_NAMESPACE}:${tabId}`)
     }
   }
 
@@ -105,11 +103,13 @@ export function watchPreviewTiles(): void {
     const groupId = $activeTreeGroup.get()
     const active = groupId && tree ? findGroup(tree, groupId)?.active : undefined
 
-    if (!active?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
+    // Assert against the tree store's OWN definition — the pane this zone
+    // fronts is a preview tile only if the persisted-copy scrubber agrees.
+    if (!active || !isEphemeralPane(active)) {
       return
     }
 
-    const tabId = active.slice(PREVIEW_TILE_PREFIX.length + 1) as RightRailTabId
+    const tabId = active.slice(PREVIEW_TILE_PANE_NAMESPACE.length + 1) as RightRailTabId
 
     if (targetFor(tabId) && $rightRailActiveTabId.get() !== tabId) {
       selectRightRailTab(tabId)
@@ -124,7 +124,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   source: $previewTabs,
   workspaceMode: 'sessions',
   key: tab => tab.id,
-  prefix: PREVIEW_TILE_PREFIX,
+  prefix: PREVIEW_TILE_PANE_NAMESPACE,
   // Identical to route (page) tiles: its own zone docked beside main, sized by
   // the split weights. NOT anchored to the file tree — the old rail was a
   // files-adjacent strip, and carrying that over welded preview into the file
