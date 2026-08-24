@@ -19,6 +19,7 @@ function loadTracker(toastsEnabled) {
   const helperEnd = source.indexOf('/** Bots that are working', helperStart)
   assert.ok(helperStart >= 0 && helperEnd > helperStart, 'botActivitySession must remain extractable')
   const notifications = []
+  const reconciled = []
   const context = {
     pluginCtx: null,
     atom: initial => {
@@ -27,6 +28,7 @@ function loadTracker(toastsEnabled) {
     },
     host: { notify: params => notifications.push(params) },
     $selectedBot: { get: () => 'default' },
+    $botChatFocused: { get: () => true },
     $botMeta: { get: () => ({}) },
     $botUnread: (() => {
       let value = {}
@@ -34,7 +36,8 @@ function loadTracker(toastsEnabled) {
     })(),
     botRosterMeta: (bot, meta) => meta?.[bot.name] || null,
     botSelectionKey: bot => bot.name,
-    displayName: bot => bot.name
+    displayName: bot => bot.name,
+    openStoredBotChat: (bot, storedId) => reconciled.push({ bot: bot.name, storedId })
   }
   const section = source
     .slice(helperStart, helperEnd)
@@ -44,7 +47,7 @@ function loadTracker(toastsEnabled) {
   if (toastsEnabled) {
     context.__t.$activityToasts.set(true)
   }
-  return { ...context.__t, notifications, $botUnread: context.$botUnread }
+  return { ...context.__t, notifications, reconciled, $botUnread: context.$botUnread }
 }
 
 function rosterAt(ts) {
@@ -91,4 +94,20 @@ test('activity in the hidden canonical Bot Chat still badges (the "6d ago" class
   t.trackInboundActivity(at(150)) // seeding poll
   t.trackInboundActivity(at(250)) // Bot Chat got a DM; last_session unchanged
   assert.equal(t.$botUnread.get().researcher, true, 'hidden Bot Chat activity must set unread')
+})
+
+test('activity in the selected open Bot Chat rehydrates its durable transcript', () => {
+  const t = loadTracker(false)
+  const at = ts => [
+    {
+      name: 'default',
+      canonical_session: { id: 'root', resolved_id: 'tip-1', last_active: ts }
+    }
+  ]
+
+  t.trackInboundActivity(at(100))
+  t.trackInboundActivity(at(200))
+
+  assert.deepEqual(t.reconciled, [{ bot: 'default', storedId: 'tip-1' }])
+  assert.equal(t.$botUnread.get().default, undefined, 'the open bot must not badge itself')
 })

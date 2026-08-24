@@ -154,9 +154,23 @@ function trackInboundActivity(roster) {
       continue
     }
 
-    // Activity in the exact bot owner the user is currently looking at is
-    // already visible — never badge the open chat or its same-named twin.
+    // Activity in the exact bot owner the user is currently looking at is not
+    // necessarily visible. Bot-to-bot and background deliveries write through
+    // another client, so this window can miss their stream frames even though
+    // the roster already sees the durable reply. Re-open the SAME stored chat
+    // to reconcile it from history; the watermark makes this one-shot per
+    // activity edge. Do not badge the open chat or its same-named twin.
     if ($selectedBot.get() === key) {
+      const storedId = activity?.resolved_id || activity?.id
+
+      if ($botChatFocused.get() && storedId) {
+        Promise.resolve(openStoredBotChat(bot, storedId, activity)).catch(() => {
+          // A transient profile wake failure should retry on the next roster
+          // poll rather than leaving the selected transcript silently stale.
+          rosterWatermarks.set(key, prev)
+        })
+      }
+
       continue
     }
 
