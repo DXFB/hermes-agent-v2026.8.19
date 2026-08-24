@@ -6760,6 +6760,14 @@ function setGroupChatImage(group, image) {
   })
 }
 
+/** A room name is still part of the active drive's in-process address. Keep
+ * that address stable until the drive releases it; the durable roomId handles
+ * cross-gateway identity, not live closures. Stranded markers are durable room
+ * state and safely move with the record during an idle rename. */
+function groupChatRenameBlocked(room) {
+  return Boolean(room?.running)
+}
+
 /** Rename a group chat. The group's NAME is its identity everywhere — the
  *  room-map key, each local member's ui_meta membership list, and derived
  *  state — so a rename re-keys all of them. Member gateway sessions are kept
@@ -6773,6 +6781,11 @@ async function renameGroupChat(oldName, newName, members) {
 
   if (!next || next === oldName) {
     return oldName
+  }
+
+  if (groupChatRenameBlocked($groupChats.get()[oldName])) {
+    host.notify({ kind: 'info', message: 'Wait for the current replies to finish before renaming this group chat.' })
+    return null
   }
 
   // Renames are explicit user intent: reject a collision honestly instead of
@@ -11713,9 +11726,11 @@ function GroupImageControls({ image, onImage, seedName, seedMembers }) {
  *  the room record. Both apply on Save so a cancelled dialog changes nothing. */
 function GroupChatSettingsDialog({ group, members, open, onClose, onRenamed }) {
   const rooms = useValue($groupChats)
-  const current = (rooms[group] || {}).image || null
+  const room = rooms[group] || {}
+  const current = room.image || null
   const [name, setName] = useState(group)
   const [image, setImage] = useState(current)
+  const renameBlocked = name.trim() !== group && groupChatRenameBlocked(room)
 
   useEffect(() => {
     if (open) {
@@ -11780,10 +11795,16 @@ function GroupChatSettingsDialog({ group, members, open, onClose, onRenamed }) {
             onChange: event => setName(event.target.value)
           })
         }),
+        renameBlocked
+          ? jsx('p', {
+              className: 'text-xs text-(--ui-text-tertiary)',
+              children: 'Wait for the current replies to finish before renaming this group chat.'
+            })
+          : null,
         jsxs(DialogFooter, {
           children: [
             jsx(Button, { variant: 'secondary', onClick: onClose, children: 'Cancel' }),
-            jsx(Button, { disabled: !name.trim(), onClick: () => void save(), children: 'Save' })
+            jsx(Button, { disabled: !name.trim() || renameBlocked, onClick: () => void save(), children: 'Save' })
           ]
         })
       ]
@@ -13855,7 +13876,7 @@ function openGroupChat(group) {
 /** One group chat as one quiet roster row. The room owns one visual identity;
  *  member details stay in its tooltip and workspace instead of competing
  *  with bot avatars in the narrow sidebar. */
-function GroupRow({ active, group, members, needsYou, onOpen, onDisband }) {
+function GroupRow({ active, group, members, needsYou, onOpen, onSettings, onDisband }) {
   const rooms = useValue($groupChats)
   const room = rooms[group] || { log: [] }
   const log = Array.isArray(room.log) ? room.log : []
@@ -13962,6 +13983,10 @@ function GroupRow({ active, group, members, needsYou, onOpen, onDisband }) {
             onSelect: () => onOpen(group),
             children: 'Open Group Chat'
           }),
+          jsx(ContextMenuItem, {
+            onSelect: () => onSettings({ name: group, members }),
+            children: 'Group settings'
+          }),
           jsx(ContextMenuSeparator, {}),
           jsx(ContextMenuItem, {
             className: 'text-destructive focus:text-destructive',
@@ -14041,6 +14066,7 @@ function BotsPane() {
   const [editing, setEditing] = useState(null)
   const [deleting, setDeleting] = useState(null)
   const [deletingGroup, setDeletingGroup] = useState(null)
+  const [editingGroup, setEditingGroup] = useState(null)
   const [grouping, setGrouping] = useState(null)
   const [query, setQuery] = useState('')
   const [rowKindFilter, setRowKindFilter] = useState('all')
@@ -14302,6 +14328,7 @@ function BotsPane() {
         members: row.members,
         needsYou: Boolean(groupNeedsYou[row.name]),
         onOpen: openGroupChat,
+        onSettings: setEditingGroup,
         onDisband: setDeletingGroup
       },
       `group:${row.name}`
@@ -14759,6 +14786,14 @@ function BotsPane() {
           void refetch()
         }
       }),
+      editingGroup
+        ? jsx(GroupChatSettingsDialog, {
+            group: editingGroup.name,
+            members: editingGroup.members,
+            open: true,
+            onClose: () => setEditingGroup(null)
+          })
+        : null,
       grouping ? jsx(GroupDialog, { bot: grouping, onClose: () => setGrouping(null) }) : null,
       jsx(ConfirmDialog, {
         open: Boolean(deleting),
