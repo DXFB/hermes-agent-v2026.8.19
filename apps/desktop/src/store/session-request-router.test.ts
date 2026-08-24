@@ -13,12 +13,14 @@ const secondaryGateways: Array<{
   close: ReturnType<typeof vi.fn>
   connect: ReturnType<typeof vi.fn>
   connectionState: string
+  emit: (event: { payload?: Record<string, unknown>; session_id?: string; type: string }) => void
   request: ReturnType<typeof vi.fn>
 }> = []
 
 vi.mock('@/hermes', () => ({
   HermesGateway: class {
     connectionState = 'closed'
+    eventHandler: ((event: { payload?: Record<string, unknown>; session_id?: string; type: string }) => void) | null = null
     connect = vi.fn(async () => {
       this.connectionState = 'open'
     })
@@ -30,7 +32,14 @@ vi.mock('@/hermes', () => ({
       return { method, params }
     })
     close = vi.fn()
-    onEvent = vi.fn(() => () => {})
+    emit = (event: { payload?: Record<string, unknown>; session_id?: string; type: string }) => this.eventHandler?.(event)
+    onEvent = vi.fn((handler: (event: { payload?: Record<string, unknown>; session_id?: string; type: string }) => void) => {
+      this.eventHandler = handler
+
+      return () => {
+        this.eventHandler = null
+      }
+    })
     onState = vi.fn(() => () => {})
 
     constructor() {
@@ -309,6 +318,49 @@ describe('requestForSessionProfile', () => {
       1_800_000,
       controller.signal
     )
+  })
+
+  it('keeps a routed prompt socket alive until the turn terminal event (#client-gone)', async () => {
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop()
+    const ambient = vi.fn(async () => ({ ambient: true }))
+
+    await requestForSessionProfile(
+      { connectionId: 'local', profile: 'default' },
+      ambient as never,
+      'prompt.submit',
+      { session_id: 'rt-bot-chat', text: 'research this' }
+    )
+
+    // prompt.submit ACKs immediately while the model keeps running. Releasing
+    // the request-scoped socket here detaches the runtime session; the backend
+    // then interrupts it on the 20-second client-gone timer.
+    expect(secondaryGateways[0].close).not.toHaveBeenCalled()
+
+    vi.useFakeTimers()
+
+    secondaryGateways[0].emit({
+      payload: { running: false },
+      session_id: 'rt-bot-chat',
+      type: 'session.info'
+    })
+
+    // A chained goal/queue turn starts immediately after the settled frame;
+    // it must cancel the pending release and inherit the live socket.
+    secondaryGateways[0].emit({ session_id: 'rt-bot-chat', type: 'message.start' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(secondaryGateways[0].close).not.toHaveBeenCalled()
+
+    secondaryGateways[0].emit({
+      payload: { running: false },
+      session_id: 'rt-bot-chat',
+      type: 'session.info'
+    })
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+    vi.useRealTimers()
   })
 
   it('routes an owner that IS the primary profile onto the primary socket (no active comparison)', async () => {
