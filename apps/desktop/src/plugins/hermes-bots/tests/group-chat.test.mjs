@@ -204,7 +204,7 @@ function load(turnScript, { busyUntilResumeCall, clarifyUntilResumeCall, approva
     .replace(/^import .* from 'react\/jsx-runtime'\r?\n/m, '')
     .replace('export default {', 'globalThis.plugin = {')
     .concat(
-      '\nglobalThis.__gc = { sendToGroupChat, runGroupChatRounds, harvestStrandedGroupReply, resolveGroupResponders, parseGroupChatMentions, rotateGroupSpeakers, isGroupPassText, formatGroupChatLine, groupSpeakerLabel, buildGroupChatTurnPrompt, trimGroupChatLog, groupChatSyncSnapshot, groupChatGatewayJsonSize, mergeGroupChatSyncSnapshots, mergeRemoteGroupChatSnapshotIntoRooms, scheduleGroupChatServerSync, disbandGroupChat, renameGroupChat, updateGroupChat, durableGroupChatRooms, persistGroupChatRooms, ensureGroupChatSession, uniqueGroupChatName, liveGroupChatNames, groupChatNames, openGroupChat, closeGroupChatMainTab, shouldRenderGroupChatInPane, syncGroupClarify, clearGroupClarify, answerGroupClarify, $groupClarify, $groupChats, $groupNeedsYou, $groupChatWorkspace, $groupMainTabsRev, $botMeta, $lastRoster, GROUP_CHAT_MAX_ROUNDS, GROUP_CHAT_MAX_MESSAGES };\n'
+      '\nglobalThis.__gc = { sendToGroupChat, runGroupChatRounds, harvestStrandedGroupReply, resolveGroupResponders, parseGroupChatMentions, rotateGroupSpeakers, isGroupPassText, formatGroupChatLine, groupSpeakerLabel, buildGroupChatTurnPrompt, trimGroupChatLog, groupChatSyncSnapshot, groupChatGatewayJsonSize, mergeGroupChatSyncSnapshots, mergeRemoteGroupChatSnapshotIntoRooms, scheduleGroupChatServerSync, disbandGroupChat, groupChatRenameBlocked, renameGroupChat, updateGroupChat, durableGroupChatRooms, persistGroupChatRooms, ensureGroupChatSession, uniqueGroupChatName, liveGroupChatNames, groupChatNames, openGroupChat, closeGroupChatMainTab, shouldRenderGroupChatInPane, syncGroupClarify, clearGroupClarify, answerGroupClarify, $groupClarify, $groupChats, $groupNeedsYou, $groupChatWorkspace, $groupMainTabsRev, $botMeta, $lastRoster, GROUP_CHAT_MAX_ROUNDS, GROUP_CHAT_MAX_MESSAGES };\n'
     )
   vm.runInNewContext(source, context, { filename: 'plugin.js' })
   const storageWrites = new Map()
@@ -1028,6 +1028,35 @@ test('room identity class: cold hydrate follows a remote rename via roomId inste
   assert.equal(merged.Original, undefined, 'old display name is re-keyed, not duplicated')
   assert.equal(merged.Renamed.roomId, 'room-7')
   assert.equal(merged.Renamed.sessions.research, 'sid-1', 'runtime fields survive the re-key')
+})
+
+test('rename guard: an active room keeps one name until its drive releases it', async () => {
+  const gc = load(() => '(pass)')
+
+  gc.updateGroupChat('Old', room => {
+    room.roomId = 'room-live'
+    room.running = true
+    room.log.push({ id: 'u1', at: 1, from: { kind: 'user', name: 'You' }, text: 'hello' })
+    return room
+  })
+
+  assert.equal(gc.groupChatRenameBlocked(gc.$groupChats.get().Old), true)
+  assert.equal(await gc.renameGroupChat('Old', 'New', []), null)
+  assert.ok(gc.$groupChats.get().Old)
+  assert.equal(gc.$groupChats.get().New, undefined)
+
+  gc.updateGroupChat('Old', room => {
+    room.running = false
+    room.stranded = { research: { before: 1, thread: 'thread-1' } }
+    return room
+  })
+
+  assert.equal(gc.groupChatRenameBlocked(gc.$groupChats.get().Old), false)
+  assert.equal(await gc.renameGroupChat('Old', 'New', []), 'New')
+  assert.equal(gc.$groupChats.get().Old, undefined)
+  assert.deepEqual(gc.$groupChats.get().New.stranded, {
+    research: { before: 1, thread: 'thread-1' }
+  })
 })
 
 test('room identity class: renaming an id-keyed room via the rename job shape never tombstones it', () => {
