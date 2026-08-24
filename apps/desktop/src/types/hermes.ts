@@ -852,6 +852,7 @@ export interface CronJob {
   no_agent?: boolean
   prompt?: null | string
   provider?: null | string
+  reasoning_effort?: boolean | null | string
   schedule?: CronJobSchedule
   schedule_display?: null | string
   script?: null | string
@@ -864,6 +865,7 @@ export interface CronJobCreatePayload {
   name?: string
   prompt: string
   provider?: string
+  reasoning_effort?: boolean | null | string
   schedule: string
 }
 
@@ -880,6 +882,7 @@ export interface CronJobUpdates {
   name?: string
   prompt?: string
   provider?: null | string
+  reasoning_effort?: boolean | null | string
   schedule?: string
 }
 

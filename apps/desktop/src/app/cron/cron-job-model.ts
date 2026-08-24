@@ -40,6 +40,8 @@ export interface CronEditorSaveValues {
   model: string
   name: string
   prompt: string
+  /** Per-job reasoning effort ('inherit' = follow config resolution at fire time). */
+  reasoningEffort: string
   /** Provider for the model override ('' = none). Always paired with model. */
   provider: string
   schedule: string
@@ -82,13 +84,17 @@ export function cronEditorUpdates(values: CronEditorSaveValues, options: { scrip
     updates.prompt = trimmedPrompt
   }
 
-  // Script-only jobs never run an agent, so the scheduler ignores model
-  // overrides — leave whatever is stored untouched. For agent jobs, always
-  // write both axes so resetting to "default" clears a previous pin (the
-  // backend normalizes null/'' to "no override").
+  // Script-only jobs never run an agent, so the scheduler ignores model and
+  // reasoning overrides — leave whatever is stored untouched. For agent
+  // jobs, always write all three axes so resetting to "default" clears a
+  // previous pin (the backend normalizes null/'' to "no override").
   if (!options.scriptOnlyJob) {
     updates.model = values.model.trim() || null
     updates.provider = values.provider.trim() || null
+    updates.reasoning_effort =
+      values.reasoningEffort === 'inherit' || !values.reasoningEffort
+        ? null
+        : values.reasoningEffort
   }
 
   return updates
