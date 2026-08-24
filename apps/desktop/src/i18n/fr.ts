@@ -81,6 +81,8 @@ export const fr: Translations = {
       backendStopped: 'Backend arrêté',
       desktopBootFailed: 'Échec du démarrage',
       gatewayConnectionLost: 'Connexion au gateway perdue',
+      gatewayConnectionLostDetail:
+        "Nouvelle tentative en arrière-plan. Vous pouvez continuer à lire et rédiger — ouvrez les paramètres du gateway si le problème persiste.",
       gatewaySignInRequired: 'Connexion au gateway requise',
       ipcBridgeUnavailable: 'Le pont IPC du desktop est indisponible.'
     },
@@ -251,6 +253,7 @@ export const fr: Translations = {
     openStarmap: 'Ouvrir le graphe de mémoire',
     enterHud: 'Mode HUD',
     exitHud: 'Quitter le mode HUD',
+    resetHudLayout: 'Réinitialiser la taille et la position du HUD',
     layoutEditor: 'Éditeur de disposition',
     layoutEditorTitle: mod => `Éditeur de disposition — ${mod}-clic réinitialise la disposition`
   },
@@ -3204,6 +3207,7 @@ export const fr: Translations = {
       gateway: 'Gateway',
       gatewayReady: 'prêt',
       gatewayNeedsSetup: 'nécessite une configuration',
+      gatewayUnavailable: 'inférence indisponible',
       gatewayChecking: 'vérification',
       gatewayConnecting: 'connexion',
       gatewayOffline: 'hors ligne',
