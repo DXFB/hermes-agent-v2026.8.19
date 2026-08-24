@@ -430,7 +430,11 @@ class CuaTypedBrowserRoute:
                     "one-time opt-in `computer_use.grant_existing_profile: "
                     "true` in config.yaml. Hermes cannot grant this at "
                     "runtime, and an approval bypass does not substitute for "
-                    "it. Use profile_mode=isolated_new to browse without it.",
+                    "it. If you set the key while Hermes is running it only "
+                    "binds when the computer-use session restarts — the "
+                    "running session keeps its launch-time grant, so start "
+                    "a new session before retrying. Use "
+                    "profile_mode=isolated_new to browse without it.",
                 )
             self.state.clear()
             args: Dict[str, Any] = {

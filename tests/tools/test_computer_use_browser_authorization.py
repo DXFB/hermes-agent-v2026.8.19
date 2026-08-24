@@ -373,6 +373,34 @@ def test_grant_existing_profile_reads_config(monkeypatch):
     assert cb._cua_grant_existing_profile() is True
 
 
+def test_grant_read_skips_deepcopy_on_the_typed_browser_hot_path(monkeypatch):
+    """#93068 review: the refusal postprocess reads the grant on every typed call.
+
+    ``load_config()`` deepcopies the whole config per call; the hot-path read
+    must go through ``load_config_readonly()`` (stat-keyed cache, no deepcopy)
+    so driving the browser dozens of times per turn stays cheap. Freshness is
+    preserved: hermes_cli's cache invalidates when the file's (mtime, size)
+    changes, so a mid-session ``hermes config set`` is still observed.
+    """
+    import hermes_cli.config as hcfg
+
+    deep_calls = []
+
+    def _boom_deepcopy() -> Dict[str, Any]:
+        deep_calls.append(1)
+        raise AssertionError("load_config (deepcopy) hit the grant hot path")
+
+    monkeypatch.setattr(hcfg, "load_config", _boom_deepcopy)
+    monkeypatch.setattr(
+        hcfg,
+        "load_config_readonly",
+        lambda: {"computer_use": {"grant_existing_profile": True}},
+    )
+
+    assert cb._cua_grant_existing_profile() is True
+    assert not deep_calls
+
+
 # ── permission-mode resolution ──────────────────────────────────────────
 
 
@@ -603,6 +631,444 @@ def test_unrestricted_daemon_rejects_a_missing_manifest_path(tmp_path):
             "unrestricted",
             capability_manifest=str(tmp_path / "does-not-exist.yaml"),
         )
+
+
+# ── mid-session grant changes cannot reach the running driver (#93068) ───
+
+
+def _bare_backend(
+    monkeypatch,
+    *,
+    bound_grant,
+    grant_now: bool,
+    route_result: Dict[str, Any],
+) -> cb.CuaDriverBackend:
+    """A backend whose runtime recorded ``bound_grant`` at its last launch.
+
+    ``bound_grant`` is the ``_grant_existing_profile_at_launch`` snapshot the
+    session recorded in start(); ``None`` models "never launched yet" (the
+    lazy-start window). The route returns ``route_result`` (a consent-refusing
+    payload in these tests).
+    """
+    backend = cb.CuaDriverBackend.__new__(cb.CuaDriverBackend)
+    backend.permission_mode = "standard"
+    session = object.__new__(cb._CuaDriverSession)
+    session._grant_existing_profile_at_launch = bound_grant
+    backend._session = session
+    monkeypatch.setattr(cb, "_cua_grant_existing_profile", lambda: grant_now)
+
+    class _Route:
+        def prepare(self, **kwargs: Any) -> Dict[str, Any]:
+            return dict(route_result)
+
+        def observe(self, **kwargs: Any) -> Dict[str, Any]:
+            return dict(route_result)
+
+    monkeypatch.setattr(cb.CuaDriverBackend, "_browser_route", lambda self: _Route())
+    return backend
+
+
+_CONSENT_REFUSAL = {
+    "status": "refused",
+    "code": "browser_consent_required",
+    "message": "existing-profile attach needs Chrome remote-debugging consent",
+}
+
+
+def test_mid_session_grant_enablement_reports_rebind_on_prepare(monkeypatch):
+    """#93068: a grant enabled after backend bind can never reach the running driver.
+
+    The driver keeps refusing with consent codes because it was launched
+    without ``--grant existing-profile``; the refusal must state the one
+    action that helps (rebind/restart) instead of implying another Chrome
+    consent prompt will.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert "session" in result["message"].lower()
+    assert "restart" in result["message"].lower()
+    assert result["driver_refusal"]["code"] == "browser_consent_required"
+
+
+def test_mid_session_grant_enablement_reports_rebind_on_state_bind(monkeypatch):
+    """The exact-bind read path (#93068 step 4) gets the same blocker."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_state(pid=101, window_id=202)
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert result["driver_refusal"]["code"] == "browser_consent_required"
+
+
+def test_consent_refusal_passes_through_when_grant_bound_at_start(monkeypatch):
+    """Grant in force since launch: the driver's consent flow is legitimate.
+
+    Accepting the Chrome consent sheet is the correct next step, so the
+    driver's refusal passes through untouched.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=True,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_consent_refusal_passes_through_when_grant_still_off(monkeypatch):
+    """No grant anywhere: the host floor refusal is the truthful answer."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=False,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_stale_grant_rewrite_is_scoped_to_existing_profile(monkeypatch):
+    """An isolated launch must never be rewritten into profile-grant advice."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, profile_mode="isolated_new", allow_launch=True
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_consent_refusal_without_consent_code_passes_through(monkeypatch):
+    """Non-consent refusals (target errors, setup) are never rewritten."""
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result={
+            "status": "refused",
+            "code": "browser_exact_target_required",
+            "message": "exact pid and window_id pair required",
+        },
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_exact_target_required"
+    assert "grant_stale" not in result
+
+
+def test_not_granted_refusal_names_the_rebind_action():
+    """The host-side floor itself must state the immutability contract.
+
+    ``hermes config set computer_use.grant_existing_profile true`` reports
+    success, but the running session keeps its launch-time grant — the
+    refusal that follows must say so instead of sending the user back to
+    the same key.
+    """
+    driver = _PrepareDriver()
+    result = _route(driver).prepare(
+        pid=101,
+        window_id=202,
+        profile_mode="existing_profile",
+    )
+
+    assert result["code"] == "browser_existing_profile_not_granted"
+    assert "computer_use.grant_existing_profile" in result["message"]
+    assert "session" in result["message"].lower()
+
+
+def test_browser_harness_recommendation_annotated_with_its_location(monkeypatch):
+    """#93068: recovery guidance must not name a helper absent from PATH.
+
+    ``browser-harness`` ships inside the cua-driver install; the passthrough
+    says where it lives instead of implying a bare command exists.
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=True,
+        grant_now=True,
+        route_result={
+            "status": "refused",
+            "code": "browser_consent_required",
+            "message": "Run browser-harness mac-approve to approve the consent.",
+        },
+    )
+
+    result = backend.typed_browser_state(pid=101, window_id=202)
+
+    assert result["code"] == "browser_consent_required"
+    assert "browser-harness" in result["message"]
+    assert "cua-driver" in result["message"]
+    assert "PATH" in result["message"]
+
+
+def test_browser_harness_hint_never_annotates_success_payloads():
+    """#93068 review: a success result quoting the helper is not guidance.
+
+    The annotation must fire only on guidance text; an ``ok`` payload whose
+    message happens to name ``browser-harness`` (e.g. "re-run
+    browser-harness mac-approve if the prompt reappears") is a working result
+    and must pass through byte-identical, mirroring the success guard in
+    ``_is_consent_refusal``.
+    """
+    success = {
+        "ok": True,
+        "status": "ok",
+        "message": (
+            "existing profile attached; re-run browser-harness mac-approve "
+            "if the consent prompt reappears"
+        ),
+    }
+    assert cb._annotate_browser_harness_hint(success) == success
+
+    status_only = {
+        "status": "ok",
+        "message": "browser-harness consent flow completed",
+    }
+    assert cb._annotate_browser_harness_hint(status_only) == status_only
+
+
+def test_consent_mention_without_known_driver_phrase_is_not_a_consent_refusal():
+    """#93068 review: prose that merely mentions consent is not consent-family.
+
+    An OS-level permissions dialog or generic refusal whose text happens to
+    contain the word "consent" carries the driver's own actionable
+    instructions; rewriting it into "restart your session" would discard
+    them. Only the enumerated codes and the driver's known verify-ladder
+    phrasing qualify.
+    """
+    os_prompt = {
+        "status": "refused",
+        "code": "browser_os_prompt_refused",
+        "message": (
+            "an OS-level permissions dialog asking for consent blocked the "
+            "attach; grant camera access in System Settings and retry"
+        ),
+    }
+    assert cb._is_consent_refusal(os_prompt) is False
+
+
+def test_stale_grant_rewrite_skips_consent_mentioning_prose(monkeypatch):
+    """End to end: consent-mentioning prose survives the stale-grant rewrite.
+
+    Under a stale launch grant the driver's actual instructions must stay at
+    the top level instead of being replaced by "restart your session" when
+    the refusal is not consent-family (#93068 review).
+    """
+    os_prompt = {
+        "status": "refused",
+        "code": "browser_os_prompt_refused",
+        "message": (
+            "an OS-level permissions dialog asking for consent blocked the "
+            "attach; grant camera access in System Settings and retry"
+        ),
+    }
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=os_prompt,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == os_prompt
+
+
+def test_verify_ladder_consent_sheet_phrase_still_matches(monkeypatch):
+    """The driver's known verify-ladder phrasing keeps the stale-grant rewrite.
+
+    ``browser_wrong_target_refused`` — "no exact Chrome remote-debugging
+    consent sheet appeared" — names the Chrome consent sheet, so under a
+    stale launch grant it stays unsatisfiable and must still be rewritten
+    into the rebind blocker (#93068).
+    """
+    verify_ladder = {
+        "status": "refused",
+        "code": "browser_wrong_target_refused",
+        "message": "no exact Chrome remote-debugging consent sheet appeared",
+    }
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=verify_ladder,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert result["driver_refusal"]["code"] == "browser_wrong_target_refused"
+
+
+# ── the launch snapshot must follow the runtime actually launched ──────
+# Adversarial-review follow-up (#93068): the grant snapshot was taken at
+# backend __init__, but the runtime is launched lazily (first driver call)
+# and re-launched on transport resets — both re-enter `start()`, which
+# re-reads the config. A snapshot pinned at bind time therefore lies in two
+# windows:
+#   * lazy start — the grant enabled AFTER bind but BEFORE the first launch
+#     IS baked into the launch args, so a consent-family refusal that
+#     follows is the legitimate consent flow, not a stale-grant loop; and
+#   * transfer reset — the relaunch re-bakes from fresh config the same way.
+# The snapshot must be taken at each launch (session.start()), never at bind.
+
+
+def _make_startable_session(session, monkeypatch, grant_now):
+    """Stub the spawn plumbing so session.start() runs without a real driver.
+
+    The lifecycle coroutine is mocked out; start() still executes its
+    pre-launch bookkeeping — which is where the launch grant is recorded.
+    """
+    from unittest.mock import MagicMock
+
+    session._started = False
+    session._bridge = MagicMock()
+    session._lock = MagicMock()
+    session._owned_standard_runtime_socket = None
+    session._start_lifecycle_locked = MagicMock()
+    session._stop_owned_standard_runtime_locked = MagicMock()
+    monkeypatch.setattr(cb, "_cua_grant_existing_profile", lambda: grant_now)
+
+
+def test_launch_snapshot_rereads_config_at_every_start(monkeypatch):
+    """The grant snapshot is taken at each launch, not at backend bind.
+
+    Both the lazy first start and a post-reset relaunch enter
+    ``_CuaDriverSession.start()``; the snapshot must follow the config the
+    runtime is actually launched with (#93068 adversarial review).
+    """
+    session = object.__new__(cb._CuaDriverSession)
+    _make_startable_session(session, monkeypatch, grant_now=False)
+
+    session.start()  # lazy first launch: grant still off
+
+    assert session._grant_existing_profile_at_launch is False
+
+    # Transport reset: the same session object relaunches through start()
+    # after the user enables the grant. The relaunch must re-read config.
+    session._started = False
+    monkeypatch.setattr(cb, "_cua_grant_existing_profile", lambda: True)
+    session.start()
+
+    assert session._grant_existing_profile_at_launch is True
+
+
+def test_consent_refusal_passes_through_when_runtime_not_launched_yet(monkeypatch):
+    """Lazy-start window: before any launch the rewrite must not fire.
+
+    The stale-grant rewrite may only claim "the running driver was launched
+    without the grant" once a launch has actually recorded one. Before the
+    first start() the next launch re-reads the config, so a consent-family
+    refusal is the legitimate consent flow — never "restart the session"
+    (#93068 adversarial review: lazy-start window).
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=None,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_first_lazy_launch_with_grant_passes_consent_refusal_through(monkeypatch):
+    """Lazy-start window, end to end.
+
+    The backend was constructed while the grant was off; the user enables it
+    before the first call; the lazy start() records the grant that launch
+    actually baked — so the consent refusal must NOT be rewritten into
+    "restart the session" (#93068 adversarial review).
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=None,
+        grant_now=True,
+        route_result=_CONSENT_REFUSAL,
+    )
+    _make_startable_session(backend._session, monkeypatch, grant_now=True)
+
+    backend._session.start()  # lazy first launch records the enabled grant
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
+
+
+def test_relaunch_after_transport_reset_picks_up_new_grant(monkeypatch):
+    """Transfer-reset window, end to end.
+
+    A transport reset relaunches the runtime through start(), which re-reads
+    the grant; the relaunched (granted) runtime's consent refusal is the
+    legitimate consent flow and must pass through — not be rewritten into
+    "restart the session" (#93068 adversarial review).
+    """
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=None,
+        grant_now=False,
+        route_result=_CONSENT_REFUSAL,
+    )
+    # First launch happens without the grant (records False — the true-stale
+    # case stays covered by test_mid_session_grant_enablement_*). The
+    # transport then drops; the user enables the grant; the reset relaunch
+    # re-reads config and records what it actually bakes.
+    _make_startable_session(backend._session, monkeypatch, grant_now=False)
+    backend._session.start()
+    assert backend._session._grant_existing_profile_at_launch is False
+
+    backend._session._started = False  # transport died -> reset path
+    monkeypatch.setattr(cb, "_cua_grant_existing_profile", lambda: True)
+    backend._session.start()
+    assert backend._session._grant_existing_profile_at_launch is True
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == _CONSENT_REFUSAL
 
 
 def test_bounded_still_requires_a_manifest():
