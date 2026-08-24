@@ -83,6 +83,129 @@ _DEFAULT_RETAIN_SOURCE = ""
 # Hindsight brand mark — the logo is an eye ringed by graph nodes. Used for
 # the deterministic recall/retain indicators (overrides the generic core default).
 _HINDSIGHT_GLYPH = "👁️"
+
+_MentalModelCacheKey = tuple[str, str]
+_mental_model_cache: dict[_MentalModelCacheKey, tuple[str, float]] = {}
+_mental_model_cache_lock = threading.Lock()
+_mental_model_refresh_in_flight: set[_MentalModelCacheKey] = set()
+
+
+def _mental_model_cache_key(bank_id: str, model_id: str) -> _MentalModelCacheKey:
+    return (bank_id, model_id)
+
+
+def _read_mental_model_cache(bank_id: str, model_id: str) -> tuple[str | None, bool]:
+    """Return (content, is_fresh) for the given bank/model.
+
+    ``is_fresh`` is True when a usable cached entry exists and has not passed
+    its expiry. A stale entry still returns its content so callers can use it
+    while a background refresh is in flight.
+    """
+    key = _mental_model_cache_key(bank_id, model_id)
+    with _mental_model_cache_lock:
+        entry = _mental_model_cache.get(key)
+    if entry is None:
+        return None, False
+    content, expires_at = entry
+    is_fresh = time.monotonic() <= expires_at
+    return content, is_fresh
+
+
+def _write_mental_model_cache(
+    bank_id: str, model_id: str, content: str, ttl: int
+) -> None:
+    key = _mental_model_cache_key(bank_id, model_id)
+    with _mental_model_cache_lock:
+        _mental_model_cache[key] = (content, time.monotonic() + ttl)
+
+
+def _run_mental_model_refresh(
+    bank_id: str,
+    model_id: str,
+    ttl: int,
+    fetch_fn: Callable[[], str | None],
+    key: _MentalModelCacheKey,
+) -> None:
+    """Thread target for a one-shot mental-model refresh."""
+    try:
+        content = fetch_fn()
+        if content is not None:
+            _write_mental_model_cache(bank_id, model_id, content, ttl)
+    except Exception as exc:
+        logger.debug(
+            "Hindsight mental model background refresh failed for %s/%s: %s",
+            bank_id, model_id, exc,
+        )
+    finally:
+        with _mental_model_cache_lock:
+            _mental_model_refresh_in_flight.discard(key)
+
+
+def _start_async_mental_model_refresh(
+    bank_id: str,
+    model_id: str,
+    ttl: int,
+    fetch_fn: Callable[[], str | None],
+) -> None:
+    """Start a one-shot background refresh if one is not already running."""
+    key = _mental_model_cache_key(bank_id, model_id)
+    with _mental_model_cache_lock:
+        if key in _mental_model_refresh_in_flight:
+            return
+        _mental_model_refresh_in_flight.add(key)
+
+    thread = threading.Thread(
+        target=_run_mental_model_refresh,
+        args=(bank_id, model_id, ttl, fetch_fn, key),
+        daemon=True,
+        name=f"hindsight-mm-refresh-{bank_id}-{model_id}",
+    )
+    thread.start()
+
+
+def _resolve_mental_model(
+    bank_id: str,
+    model_id: str,
+    ttl: int,
+    fetch_fn: Callable[[], str | None],
+    block_on_missing: bool = False,
+) -> str | None:
+    """Resolve a mental model from the cache or API.
+
+    - Cache hit + fresh: return cached value.
+    - Cache hit + stale: start async refresh, return stale value.
+    - Cache miss + block_on_missing=True: fetch synchronously, cache, return.
+    - Cache miss + block_on_missing=False: return None.
+    """
+    content, is_fresh = _read_mental_model_cache(bank_id, model_id)
+    if content is None:
+        if block_on_missing:
+            content = fetch_fn()
+            if content is not None:
+                _write_mental_model_cache(bank_id, model_id, content, ttl)
+        return content
+    if not is_fresh:
+        _start_async_mental_model_refresh(bank_id, model_id, ttl, fetch_fn)
+    return content
+
+
+def _escape_mental_model_content(text: str) -> str:
+    """Escape XML-like tag delimiters so remote mental model content cannot
+    break out of its injection wrapper (e.g. ``<agent-context>``).
+
+    The stored model content may contain arbitrary text including markup or
+    pseudo-instruction tags; escaping keeps the wrapper structurally intact
+    without stripping meaningful content.
+    """
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _truncate_mental_model_content(text: str, max_chars: int) -> str:
+    """Truncate mental model content to a bounded character ceiling."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    return text[:max_chars]
+
 # Mirrors hindsight-integrations/openclaw — Hindsight 0.5.0 added
 # `update_mode='append'` semantics on retain (vectorize-io/hindsight#932).
 # Without it, reusing a stable session-scoped document_id silently
@@ -324,6 +447,12 @@ def _get_loop() -> asyncio.AbstractEventLoop:
         _loop = asyncio.new_event_loop()
 
         def _run():
+            # Warm the mental-model cache in the background so that
+            # get_per_turn_context() during the next turn is network-free.
+            try:
+                self._get_mental_models(block_on_missing=False)
+            except Exception as e:
+                logger.debug("Hindsight mental-model prefetch failed: %s", e, exc_info=True)
             asyncio.set_event_loop(_loop)
             _loop.run_forever()
 
@@ -458,6 +587,9 @@ def _load_config() -> dict:
                 "bankId": os.environ.get("HINDSIGHT_BANK_ID", "hermes"),
                 "budget": os.environ.get("HINDSIGHT_BUDGET", "mid"),
                 "enabled": True,
+                "user_model_id": os.environ.get("HINDSIGHT_USER_MODEL_ID", ""),
+                "agent_model_id": os.environ.get("HINDSIGHT_AGENT_MODEL_ID", ""),
+                "cache_ttl": _parse_int_setting(os.environ.get("HINDSIGHT_CACHE_TTL"), 300),
             }
         },
     }
@@ -787,6 +919,17 @@ class HindsightMemoryProvider(MemoryProvider):
         self._client = None
         self._timeout = _DEFAULT_TIMEOUT
         self._idle_timeout = _DEFAULT_IDLE_TIMEOUT
+        # Mental model state
+        self._agent_model_id: str = ""
+        self._user_model_id: str = ""
+        self._cache_ttl: int = 300
+        self._mental_model_max_chars: int = 2000
+        self._use_agent_model_for_soul: bool = False
+        self._use_user_model_for_profile: bool = False
+        self._baked_initial_agent_model_content: str | None = None
+        self._baked_initial_user_model_content: str | None = None
+        self._baked_baseline_agent_model_content: str | None = None
+        self._baked_baseline_user_model_content: str | None = None
         self._prefetch_result = ""
         # Number of memories in the pending prefetch block, captured alongside
         # _prefetch_result so the deterministic recall indicator can report an
@@ -1225,6 +1368,12 @@ class HindsightMemoryProvider(MemoryProvider):
             {"key": "recall_max_tokens", "description": "Maximum tokens for recall results", "default": 4096},
             {"key": "recall_max_input_chars", "description": "Maximum input query length for auto-recall", "default": 800},
             {"key": "recall_prompt_preamble", "description": "Custom preamble for recalled memories in context"},
+            {"key": "user_model_id", "description": "Hindsight mental model ID for the user", "default": "", "env_var": "HINDSIGHT_USER_MODEL_ID"},
+            {"key": "agent_model_id", "description": "Hindsight mental model ID for the agent", "default": "", "env_var": "HINDSIGHT_AGENT_MODEL_ID"},
+            {"key": "cache_ttl", "description": "Cache TTL in seconds for user and agent mental models", "default": 300, "env_var": "HINDSIGHT_CACHE_TTL"},
+            {"key": "mental_model_max_chars", "description": "Maximum characters to inject from a fetched mental model", "default": 4000},
+            {"key": "use_agent_mental_model_for_soul", "description": "Inject the agent mental model after SOUL.md in the system prompt", "default": False},
+            {"key": "use_user_mental_model_for_profile", "description": "Inject the user mental model after the user profile block in the system prompt", "default": False},
             {"key": "timeout", "description": "API request timeout in seconds", "default": _DEFAULT_TIMEOUT},
             {"key": "idle_timeout", "description": "Embedded daemon idle timeout in seconds (0 disables auto-shutdown)", "default": _DEFAULT_IDLE_TIMEOUT, "when": {"mode": "local_embedded"}},
             {"key": "port_health_grace_timeout", "description": "Seconds to wait for a slow daemon /health before treating it as stale (raise on busy/low-resource hosts; blank uses the 30s default)", "default": "", "when": {"mode": "local_embedded"}},
@@ -1750,6 +1899,56 @@ class HindsightMemoryProvider(MemoryProvider):
             self._config.get("prefetch_retain_drain_timeout", 10.0)
         )
 
+        # Mental model settings and state tracking
+        self._user_model_id = (
+            self._config.get("user_model_id")
+            or banks.get("user_model_id")
+            or os.environ.get("HINDSIGHT_USER_MODEL_ID", "")
+        )
+        self._agent_model_id = (
+            self._config.get("agent_model_id")
+            or banks.get("agent_model_id")
+            or os.environ.get("HINDSIGHT_AGENT_MODEL_ID", "")
+        )
+        self._cache_ttl = max(
+            1,
+            _parse_int_setting(
+                self._config.get("cache_ttl")
+                or banks.get("cache_ttl")
+                or os.environ.get("HINDSIGHT_CACHE_TTL"),
+                300,
+            ),
+        )
+        self._mental_model_max_chars = _parse_int_setting(
+            self._config.get("mental_model_max_chars")
+            or banks.get("mental_model_max_chars"),
+            4000,
+        )
+
+        self._use_agent_model_for_soul = bool(
+            self._agent_model_id
+            and self._config.get(
+                "use_agent_mental_model_for_soul",
+                banks.get("use_agent_mental_model_for_soul", False),
+            )
+        )
+        self._use_user_model_for_profile = bool(
+            self._user_model_id
+            and self._config.get(
+                "use_user_mental_model_for_profile",
+                banks.get("use_user_mental_model_for_profile", False),
+            )
+        )
+
+        # Bake initial mental-model content into the system prompt and set the
+        # per-turn diffing baseline.
+        (
+            self._baked_initial_agent_model_content,
+            self._baked_initial_user_model_content,
+        ) = self._get_mental_models(block_on_missing=True)
+        self._baked_baseline_agent_model_content = self._baked_initial_agent_model_content
+        self._baked_baseline_user_model_content = self._baked_initial_user_model_content
+
         _client_version = "unknown"
         try:
             from importlib.metadata import version as pkg_version
@@ -1994,6 +2193,114 @@ class HindsightMemoryProvider(MemoryProvider):
 
         self._prefetch_thread = threading.Thread(target=_run, daemon=True, name="hindsight-prefetch")
         self._prefetch_thread.start()
+
+    def _fetch_mental_model_from_api(self, model_id: str) -> str:
+        """Fetch mental model string from client.mental_models."""
+        async def _fetch(client):
+            res = await client.mental_models.get_mental_model(bank_id=self._bank_id, mental_model_id=model_id)
+
+            if not res:
+                return ""
+            if hasattr(res, "content") and res.content is not None:
+                return str(res.content)
+            if isinstance(res, dict) and "content" in res and res["content"] is not None:
+                return str(res["content"])
+            if isinstance(res, str):
+                return res
+            return "" if res is None else str(res)
+
+        return self._run_hindsight_operation(_fetch)
+
+    def _fetch_mental_model_sync(self, model_id: str) -> str | None:
+        """Fetch, bound, escape, and return a mental model, or None on failure."""
+        if not model_id:
+            return None
+        try:
+            raw = self._fetch_mental_model_from_api(model_id)
+        except Exception as exc:
+            logger.debug(
+                "Hindsight mental model fetch failed for %s/%s: %s",
+                self._bank_id, model_id, exc,
+            )
+            return None
+        if raw is None:
+            return None
+        text = _truncate_mental_model_content(raw, self._mental_model_max_chars)
+        text = _escape_mental_model_content(text)
+        return text
+
+    def _get_mental_models(
+        self, block_on_missing: bool = False
+    ) -> tuple[str | None, str | None]:
+        """Return the cached (agent, user) mental-model contents.
+
+        Each model is resolved from the process-wide cache when enabled. A
+        missing model returns ``None`` unless ``block_on_missing`` is set, in
+        which case the calling thread waits for the API fetch so the system
+        prompt can be primed on the very first load.
+        """
+        agent_content: str | None = None
+        agent_model_id = getattr(self, "_agent_model_id", "")
+        if agent_model_id:
+            agent_content = _resolve_mental_model(
+                getattr(self, "_bank_id", "hermes"),
+                agent_model_id,
+                getattr(self, "_cache_ttl", 300),
+                lambda: self._fetch_mental_model_sync(agent_model_id),
+                block_on_missing=block_on_missing,
+            )
+
+        user_content: str | None = None
+        user_model_id = getattr(self, "_user_model_id", "")
+        if user_model_id:
+            user_content = _resolve_mental_model(
+                getattr(self, "_bank_id", "hermes"),
+                user_model_id,
+                getattr(self, "_cache_ttl", 300),
+                lambda: self._fetch_mental_model_sync(user_model_id),
+                block_on_missing=block_on_missing,
+            )
+
+        return agent_content, user_content
+
+    def get_soul_extension_prompt(self) -> str:
+        """Return the agent mental model content to inject right after SOUL.md."""
+        if not getattr(self, "_use_agent_model_for_soul", False):
+            return ""
+        return getattr(self, "_baked_initial_agent_model_content", None) or ""
+
+    def get_user_profile_extension_prompt(self) -> str:
+        """Return the user mental model content to inject right after the user profile block."""
+        if not getattr(self, "_use_user_model_for_profile", False):
+            return ""
+        return getattr(self, "_baked_initial_user_model_content", None) or ""
+
+    def get_per_turn_context(self) -> str:
+        """Return the combined updated agent and user mental models as a per-turn context block.
+
+        Reads from the process cache. If the cache entry is stale, a background
+        refresh is started but the current (possibly stale) value is returned
+        immediately, so this method never blocks the foreground request.
+        """
+        parts = []
+        agent_content, user_content = self._get_mental_models(block_on_missing=False)
+
+        if agent_content:
+            if self._baked_baseline_agent_model_content is None:
+                self._baked_baseline_agent_model_content = agent_content
+            elif agent_content != self._baked_baseline_agent_model_content:
+                parts.append(f"<agent-context>\n{agent_content}\n</agent-context>")
+            self._baked_baseline_agent_model_content = agent_content
+
+        if user_content:
+            if self._baked_baseline_user_model_content is None:
+                self._baked_baseline_user_model_content = user_content
+            elif user_content != self._baked_baseline_user_model_content:
+                parts.append(f"<user-context>\n{user_content}\n</user-context>")
+            self._baked_baseline_user_model_content = user_content
+
+        return "\n\n".join(parts) if parts else ""
+
 
     def _build_turn_messages(self, user_content: str, assistant_content: str) -> List[Dict[str, str]]:
         # Hindsight receives this pair as one conversation turn, so both
@@ -2388,6 +2695,12 @@ class HindsightMemoryProvider(MemoryProvider):
             self._prefetch_thread.join(timeout=3.0)
         with self._prefetch_lock:
             self._prefetch_result = ""
+
+        # Reset per-turn baseline to the current model for the new session.
+        (
+            self._baked_baseline_agent_model_content,
+            self._baked_baseline_user_model_content,
+        ) = self._get_mental_models(block_on_missing=False)
 
         # 3. Now rotate to the new session.
         if parent_session_id:

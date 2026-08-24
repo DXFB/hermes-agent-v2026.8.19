@@ -391,6 +391,13 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         # Fallback to hardcoded identity
         stable_parts.append(DEFAULT_AGENT_IDENTITY)
 
+    try:
+        soul_ext = agent._memory_manager.get_soul_extension_prompt()
+        if isinstance(soul_ext, str) and soul_ext.strip():
+            stable_parts.append(soul_ext.strip())
+    except Exception:
+        pass
+
     # Pointer to the hermes-agent skill + docs for user questions about Hermes itself.
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE)
 
@@ -827,6 +834,13 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
             user_block = agent._memory_store.format_for_system_prompt("user")
             if user_block:
                 volatile_parts.append(user_block)
+
+        try:
+            profile_ext = agent._memory_manager.get_user_profile_extension_prompt()
+            if isinstance(profile_ext, str) and profile_ext.strip():
+                volatile_parts.append(profile_ext.strip())
+        except Exception:
+            pass
 
     # External memory provider system prompt block (additive to built-in)
     if agent._memory_manager:
