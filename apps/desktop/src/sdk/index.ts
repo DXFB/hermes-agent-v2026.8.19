@@ -310,7 +310,11 @@ const $activeConnectionId = computed($connection, connection => {
   return connection.mode === 'local' ? 'local' : null
 })
 
-const DEFAULT_SESSION_HYDRATION_TIMEOUT_MS = 20_000
+// Cold bot profiles can legitimately need more than 20 seconds to start their
+// backend and paint a persisted transcript. Keep the wait bounded and fail
+// closed, but give each wake phase a realistic budget. Bot Mode also opts into
+// exactly one retry, so this is not an unbounded wait.
+const DEFAULT_SESSION_HYDRATION_TIMEOUT_MS = 60_000
 let openSessionGeneration = 0
 
 export interface PluginOpenSessionOptions {
