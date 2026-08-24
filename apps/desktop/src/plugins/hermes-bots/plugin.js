@@ -13876,7 +13876,7 @@ function openGroupChat(group) {
 /** One group chat as one quiet roster row. The room owns one visual identity;
  *  member details stay in its tooltip and workspace instead of competing
  *  with bot avatars in the narrow sidebar. */
-function GroupRow({ active, group, members, needsYou, onOpen, onDisband }) {
+function GroupRow({ active, group, members, needsYou, onOpen, onSettings, onDisband }) {
   const rooms = useValue($groupChats)
   const room = rooms[group] || { log: [] }
   const log = Array.isArray(room.log) ? room.log : []
@@ -13983,6 +13983,10 @@ function GroupRow({ active, group, members, needsYou, onOpen, onDisband }) {
             onSelect: () => onOpen(group),
             children: 'Open Group Chat'
           }),
+          jsx(ContextMenuItem, {
+            onSelect: () => onSettings({ name: group, members }),
+            children: 'Group settings'
+          }),
           jsx(ContextMenuSeparator, {}),
           jsx(ContextMenuItem, {
             className: 'text-destructive focus:text-destructive',
@@ -14062,6 +14066,7 @@ function BotsPane() {
   const [editing, setEditing] = useState(null)
   const [deleting, setDeleting] = useState(null)
   const [deletingGroup, setDeletingGroup] = useState(null)
+  const [editingGroup, setEditingGroup] = useState(null)
   const [grouping, setGrouping] = useState(null)
   const [query, setQuery] = useState('')
   const [rowKindFilter, setRowKindFilter] = useState('all')
@@ -14323,6 +14328,7 @@ function BotsPane() {
         members: row.members,
         needsYou: Boolean(groupNeedsYou[row.name]),
         onOpen: openGroupChat,
+        onSettings: setEditingGroup,
         onDisband: setDeletingGroup
       },
       `group:${row.name}`
@@ -14780,6 +14786,14 @@ function BotsPane() {
           void refetch()
         }
       }),
+      editingGroup
+        ? jsx(GroupChatSettingsDialog, {
+            group: editingGroup.name,
+            members: editingGroup.members,
+            open: true,
+            onClose: () => setEditingGroup(null)
+          })
+        : null,
       grouping ? jsx(GroupDialog, { bot: grouping, onClose: () => setGrouping(null) }) : null,
       jsx(ConfirmDialog, {
         open: Boolean(deleting),
