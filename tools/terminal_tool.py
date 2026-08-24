@@ -1456,6 +1456,15 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
     else:
         container_key = "default"
 
+    _ensure_terminal_env_bridged()
+    if os.getenv("TERMINAL_ENV", "local") == "e2b":
+        from hermes_constants import hermes_home_key
+
+        profile_prefix = f"e2b:{hermes_home_key()}:"
+        if task_id and task_id.startswith(profile_prefix):
+            return task_id
+        return f"{profile_prefix}{container_key}"
+
     # Per-session isolation: when a session key is present (the WebUI streaming
     # layer sets it per-session, the gateway per-message via contextvars), scope
     # the container to it so switching profiles can't reuse a previous profile's
@@ -1469,20 +1478,13 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
     # stay authoritative where they apply and this only covers the cases that
     # would otherwise collapse to the shared "default" key (notably SSH).
     # Isolation overrides and docker session isolation stay authoritative; only
-    # the shared default slot is replaced by the current session key.
+    # the shared default slot is replaced by the current session key. E2B returns
+    # above because its persistent sandbox is intentionally shared by sessions
+    # within one Hermes profile and its profile prefix supplies the isolation.
     if container_key == "default":
         session_key = _current_session_key()
         if session_key:
             container_key = f"session:{session_key}"
-
-    _ensure_terminal_env_bridged()
-    if os.getenv("TERMINAL_ENV", "local") == "e2b":
-        from hermes_constants import hermes_home_key
-
-        profile_prefix = f"e2b:{hermes_home_key()}:"
-        if task_id and task_id.startswith(profile_prefix):
-            return task_id
-        return f"{profile_prefix}{container_key}"
     return container_key
 
 
