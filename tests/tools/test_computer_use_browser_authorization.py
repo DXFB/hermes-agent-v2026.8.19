@@ -373,6 +373,34 @@ def test_grant_existing_profile_reads_config(monkeypatch):
     assert cb._cua_grant_existing_profile() is True
 
 
+def test_grant_read_skips_deepcopy_on_the_typed_browser_hot_path(monkeypatch):
+    """#93068 review: the refusal postprocess reads the grant on every typed call.
+
+    ``load_config()`` deepcopies the whole config per call; the hot-path read
+    must go through ``load_config_readonly()`` (stat-keyed cache, no deepcopy)
+    so driving the browser dozens of times per turn stays cheap. Freshness is
+    preserved: hermes_cli's cache invalidates when the file's (mtime, size)
+    changes, so a mid-session ``hermes config set`` is still observed.
+    """
+    import hermes_cli.config as hcfg
+
+    deep_calls = []
+
+    def _boom_deepcopy() -> Dict[str, Any]:
+        deep_calls.append(1)
+        raise AssertionError("load_config (deepcopy) hit the grant hot path")
+
+    monkeypatch.setattr(hcfg, "load_config", _boom_deepcopy)
+    monkeypatch.setattr(
+        hcfg,
+        "load_config_readonly",
+        lambda: {"computer_use": {"grant_existing_profile": True}},
+    )
+
+    assert cb._cua_grant_existing_profile() is True
+    assert not deep_calls
+
+
 # ── permission-mode resolution ──────────────────────────────────────────
 
 
@@ -803,6 +831,109 @@ def test_browser_harness_recommendation_annotated_with_its_location(monkeypatch)
     assert "browser-harness" in result["message"]
     assert "cua-driver" in result["message"]
     assert "PATH" in result["message"]
+
+
+def test_browser_harness_hint_never_annotates_success_payloads():
+    """#93068 review: a success result quoting the helper is not guidance.
+
+    The annotation must fire only on guidance text; an ``ok`` payload whose
+    message happens to name ``browser-harness`` (e.g. "re-run
+    browser-harness mac-approve if the prompt reappears") is a working result
+    and must pass through byte-identical, mirroring the success guard in
+    ``_is_consent_refusal``.
+    """
+    success = {
+        "ok": True,
+        "status": "ok",
+        "message": (
+            "existing profile attached; re-run browser-harness mac-approve "
+            "if the consent prompt reappears"
+        ),
+    }
+    assert cb._annotate_browser_harness_hint(success) == success
+
+    status_only = {
+        "status": "ok",
+        "message": "browser-harness consent flow completed",
+    }
+    assert cb._annotate_browser_harness_hint(status_only) == status_only
+
+
+def test_consent_mention_without_known_driver_phrase_is_not_a_consent_refusal():
+    """#93068 review: prose that merely mentions consent is not consent-family.
+
+    An OS-level permissions dialog or generic refusal whose text happens to
+    contain the word "consent" carries the driver's own actionable
+    instructions; rewriting it into "restart your session" would discard
+    them. Only the enumerated codes and the driver's known verify-ladder
+    phrasing qualify.
+    """
+    os_prompt = {
+        "status": "refused",
+        "code": "browser_os_prompt_refused",
+        "message": (
+            "an OS-level permissions dialog asking for consent blocked the "
+            "attach; grant camera access in System Settings and retry"
+        ),
+    }
+    assert cb._is_consent_refusal(os_prompt) is False
+
+
+def test_stale_grant_rewrite_skips_consent_mentioning_prose(monkeypatch):
+    """End to end: consent-mentioning prose survives the stale-grant rewrite.
+
+    Under a stale launch grant the driver's actual instructions must stay at
+    the top level instead of being replaced by "restart your session" when
+    the refusal is not consent-family (#93068 review).
+    """
+    os_prompt = {
+        "status": "refused",
+        "code": "browser_os_prompt_refused",
+        "message": (
+            "an OS-level permissions dialog asking for consent blocked the "
+            "attach; grant camera access in System Settings and retry"
+        ),
+    }
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=os_prompt,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result == os_prompt
+
+
+def test_verify_ladder_consent_sheet_phrase_still_matches(monkeypatch):
+    """The driver's known verify-ladder phrasing keeps the stale-grant rewrite.
+
+    ``browser_wrong_target_refused`` — "no exact Chrome remote-debugging
+    consent sheet appeared" — names the Chrome consent sheet, so under a
+    stale launch grant it stays unsatisfiable and must still be rewritten
+    into the rebind blocker (#93068).
+    """
+    verify_ladder = {
+        "status": "refused",
+        "code": "browser_wrong_target_refused",
+        "message": "no exact Chrome remote-debugging consent sheet appeared",
+    }
+    backend = _bare_backend(
+        monkeypatch,
+        bound_grant=False,
+        grant_now=True,
+        route_result=verify_ladder,
+    )
+
+    result = backend.typed_browser_prepare(
+        pid=101, window_id=202, profile_mode="existing_profile"
+    )
+
+    assert result["code"] == "browser_existing_profile_grant_stale"
+    assert result["driver_refusal"]["code"] == "browser_wrong_target_refused"
 
 
 # ── the launch snapshot must follow the runtime actually launched ──────
