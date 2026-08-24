@@ -35,7 +35,7 @@ class TestDashboardStatus:
             cmd_dashboard(_ns(status=True))
         assert exc.value.code == 0
         out = capsys.readouterr().out
-        assert "No hermes dashboard processes running" in out
+        assert "No Hermes browser UI processes running" in out
 
     def test_status_with_processes(self, capsys):
         processes = [
@@ -50,9 +50,22 @@ class TestDashboardStatus:
         # Status is informational — always exits 0.
         assert exc.value.code == 0
         out = capsys.readouterr().out
-        assert "2 hermes dashboard process(es) running" in out
+        assert "2 Hermes browser UI process(es) running" in out
         assert "PID 12345" in out
         assert "PID 12346" in out
+
+    def test_status_reports_webapp_with_os_assigned_port(self, capsys):
+        processes = [(12347, "python -m hermes_cli.main webapp --port 0")]
+        with patch("hermes_cli.main._scan_dashboard_processes", return_value=processes), \
+             patch("gateway.status._pid_exists", return_value=True), \
+             patch("hermes_cli.main._dashboard_listening", side_effect=AssertionError("no fixed port")), \
+             pytest.raises(SystemExit) as exc:
+            cmd_dashboard(_ns(status=True))
+
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "1 Hermes browser UI process(es) running" in out
+        assert "PID 12347" in out
 
 
     def test_status_does_not_try_to_import_fastapi(self):
