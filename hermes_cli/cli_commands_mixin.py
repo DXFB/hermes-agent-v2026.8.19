@@ -2737,7 +2737,7 @@ class CLICommandsMixin:
             f"durable schedules.{_RST}"
         )
 
-    def _handle_refine_command(self, cmd: str) -> None:
+        def _handle_refine_command(self, cmd: str) -> None:
         """Dispatch /refine — run the memory/skill review fork on demand.
 
         Same machinery as the automatic post-turn self-improvement loop
@@ -2745,11 +2745,23 @@ class CLICommandsMixin:
         optional focus instructions. Writes go to the memory + skill stores
         in a background fork; the live conversation and prompt cache are
         never touched.
+
+        ``/refine --report [focus]`` runs the fork in "propose only" mode:
+        no memory or skill writes are executed.  The fork outputs a
+        structured JSON proposal block that is parsed and printed as a
+        numbered list.  The user reviews before any writes happen.
         """
         from cli import _DIM, _RST, _cprint
 
         parts = (cmd or "").strip().split(None, 1)
-        focus = parts[1].strip() if len(parts) > 1 else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        # Parse ``--report`` flag from the focus text.
+        report_only = False
+        if rest.lower().startswith("--report"):
+            report_only = True
+            rest = rest[len("--report"):].strip()
+        focus = rest
 
         agent = getattr(self, "agent", None)
         if agent is None:
@@ -2762,6 +2774,35 @@ class CLICommandsMixin:
             return
 
         review_skills = "skill_manage" in getattr(agent, "valid_tool_names", set())
+
+        if report_only:
+            try:
+                proposals = agent._spawn_background_review(
+                    messages_snapshot=snapshot,
+                    review_memory=True,
+                    review_skills=review_skills,
+                    focus=focus or None,
+                    report_only=True,
+                )
+            except Exception as exc:
+                _cprint(f"  /refine --report failed to start: {exc}")
+                return
+
+            if not proposals:
+                _cprint(
+                    f"  {_DIM}No skills or memory updates proposed.{_RST}"
+                )
+                return
+
+            tail = f" (focus: {focus})" if focus else ""
+            _cprint(f"  REPORT{tail} — {len(proposals)} proposal(s) listed above.")
+            _cprint(
+                "  Use /refine <focus> (without --report) to execute the "
+                "review immediately."
+            )
+            return
+
+        # Normal execute mode (existing behavior).
         try:
             agent._spawn_background_review(
                 messages_snapshot=snapshot,
@@ -2774,7 +2815,7 @@ class CLICommandsMixin:
             return
         tail = f" (focus: {focus})" if focus else ""
         _cprint(
-            f"  ⚗ Reviewing this conversation in the background{tail} — "
+            f"  Reviewing this conversation in the background{tail} — ""
             f"any memory/skill updates will be reported when done."
         )
 
