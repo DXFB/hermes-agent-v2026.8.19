@@ -8,6 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as HermesApi from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 
+// Static on purpose: this import pulls the whole SkillsView module graph
+// (CodeEditor & co.). When it lived inside renderSkills(), the FIRST test in
+// the file paid that load inside its own 15s timeout window — enough to time
+// out on a cold/loaded CI host (see the testTimeout note in vitest.config.ts,
+// and the "found multiple elements" cascade that follows any such timeout).
+// At file scope the cost lands in the file-import phase, not in a test window.
+import { SkillsView } from './index'
+
 const getSkills = vi.fn()
 const getToolsets = vi.fn()
 const setSkillEnabled = vi.fn()
@@ -65,7 +73,6 @@ function toolset(overrides: Record<string, unknown> = {}) {
 }
 
 async function renderSkills() {
-  const { SkillsView } = await import('./index')
   let result: ReturnType<typeof render>
   await act(async () => {
     result = render(
@@ -156,7 +163,6 @@ describe('SkillsView toolset management', () => {
       ]
     })
 
-    const { SkillsView } = await import('./index')
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -202,7 +208,6 @@ describe('SkillsView toolset management', () => {
       }
     ])
 
-    const { SkillsView } = await import('./index')
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -246,7 +251,6 @@ describe('SkillsView toolset management', () => {
       }
     ])
 
-    const { SkillsView } = await import('./index')
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -302,7 +306,6 @@ describe('SkillsView toolset management', () => {
 
     // Embedded mode drives tabs through local state (the route hooks are
     // mocked here), starting on Skills: the picker mounts with the tab.
-    const { SkillsView } = await import('./index')
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -361,7 +364,6 @@ describe('SkillsView toolset management', () => {
     // the live surface pointed at ITS backend — the reads must carry the
     // (connection, profile) pin, not a bare profile name that would resolve
     // against the ACTIVE gateway (the wrong-machine bug).
-    const { SkillsView } = await import('./index')
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
