@@ -481,6 +481,7 @@ from hermes_cli.subcommands.insights import build_insights_parser
 from hermes_cli.subcommands.monitoring import build_monitoring_parser
 from hermes_cli.subcommands.skills import build_skills_parser
 from hermes_cli.subcommands.pairing import build_pairing_parser
+from hermes_cli.subcommands.install import build_install_parser
 from hermes_cli.subcommands.plugins import build_plugins_parser
 from hermes_cli.subcommands.mcp import build_mcp_parser
 from hermes_cli.subcommands.claw import build_claw_parser
@@ -13159,6 +13160,12 @@ def main():
     # pairing command  (parser built in hermes_cli/subcommands/pairing.py)
     # =========================================================================
     build_pairing_parser(subparsers, cmd_pairing=cmd_pairing)
+
+    # =========================================================================
+    # install command  (parser built in hermes_cli/subcommands/install.py)
+    # SSH-layer audio bridge client (shellctl): mic + speakers over SSH.
+    # =========================================================================
+    build_install_parser(subparsers)
 
     # =========================================================================
     # skills command  (parser built in hermes_cli/subcommands/skills.py)
