@@ -43,7 +43,6 @@ export function createClientSessionState(
     interimBoundaryPending: false,
     needsInput: false,
     turnStartedAt: null,
-    turnStartedAt: null,
     turnLive: false,
     usage: null,
     turnOrigin: null,
