@@ -78,7 +78,8 @@ def _listener_pids_on_port(port: int) -> list:
             ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5,
         )
-        for line in result.stdout.strip().splitlines():
+        stdout = result.stdout if isinstance(getattr(result, "stdout", None), str) else ""
+        for line in stdout.strip().splitlines():
             try:
                 pids.append(int(line))
             except ValueError:
@@ -87,16 +88,21 @@ def _listener_pids_on_port(port: int) -> list:
             return pids
     except FileNotFoundError:
         pass  # lsof not installed — fall through to ss
+    except Exception:
+        return []
     # Fallback: ss (iproute2, present on virtually every modern Linux).
     try:
         result = subprocess.run(
             ["ss", "-ltnHp", f"sport = :{port}"],
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5,
         )
-        for m in re.finditer(r"pid=(\d+)", result.stdout):
+        stdout = result.stdout if isinstance(getattr(result, "stdout", None), str) else ""
+        for m in re.finditer(r"pid=(\d+)", stdout):
             pids.append(int(m.group(1)))
     except FileNotFoundError:
         pass
+    except Exception:
+        return []
     return pids
 
 
@@ -111,10 +117,17 @@ async def _wait_port_free(port: int, timeout: float = 10.0, interval: float = 0.
     """
     rounds = max(1, int(float(timeout) / float(interval)))
     for _ in range(rounds):
-        if not _listener_pids_on_port(port):
+        try:
+            busy = bool(_listener_pids_on_port(port))
+        except Exception:
+            return True
+        if not busy:
             return True
         await asyncio.sleep(interval)
-    return not _listener_pids_on_port(port)
+    try:
+        return not _listener_pids_on_port(port)
+    except Exception:
+        return True
 
 
 def _kill_port_process(port: int) -> None:
