@@ -29,7 +29,7 @@ from contextvars import ContextVar
 import logging
 import threading
 import time
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS,
@@ -344,6 +344,12 @@ def get_tool_definitions(
     Returns:
         Filtered list of OpenAI-format tool definitions.
     """
+    global _last_resolved_tool_names
+    if enabled_toolsets is not None and not enabled_toolsets:
+        # Empty is deny-all, including in worker contexts.
+        _last_resolved_tool_names = []
+        return []
+
     # Fast path: memoized result when the caller doesn't need stdout prints.
     # The cache key captures every argument-level input; the registry
     # generation captures registry mutations (MCP refresh, plugin load).
@@ -380,14 +386,17 @@ def get_tool_definitions(
         if cached is not None:
             # Update _last_resolved_tool_names so downstream callers see
             # consistent state even on a cache hit.
-            global _last_resolved_tool_names
             _last_resolved_tool_names = [t["function"]["name"] for t in cached]
             # Return a shallow copy of the list but share the dict references —
             # schemas are treated as read-only by all known callers.
             return list(cached)
 
-    result = _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
-                                       skip_tool_search_assembly=skip_tool_search_assembly)
+    result = _compute_tool_definitions(
+        enabled_toolsets,
+        disabled_toolsets,
+        quiet_mode,
+        skip_tool_search_assembly=skip_tool_search_assembly,
+    )
     if quiet_mode and cache_key is not None:
         # Cache the freshly-computed list, but hand callers a shallow copy so
         # downstream mutations (e.g. run_agent appending memory/LCM tool
@@ -396,9 +405,8 @@ def get_tool_definitions(
         # agent inits and providers that enforce unique tool names
         # (DeepSeek, Xiaomi MiMo, Moonshot Kimi) reject the request with
         # HTTP 400. Mirrors the cache-hit path above. (issue #17335)
-        # Bound the cache with LRU eviction so a long-lived Gateway process
-        # doesn't accumulate entries unboundedly across the many distinct
-        # toolset/config fingerprints it sees over its lifetime (#19251).
+        # Bound the cache with insertion-order eviction so a long-lived Gateway
+        # doesn't accumulate entries across distinct toolset/config fingerprints.
         with _tool_defs_cache_lock:
             # Another thread may have populated this exact key while this
             # thread computed. Reuse it and serialize capacity eviction.
@@ -432,11 +440,8 @@ def _compute_tool_definitions(
             and _is_dispatcher_owned_worker()
             and "kanban" not in effective_enabled_toolsets
         ):
-            # Dispatcher-spawned workers are scoped by HERMES_KANBAN_TASK and
-            # must always receive the lifecycle handoff tools. Assignee
-            # profiles may intentionally restrict their normal chat toolsets
-            # (for token/cost reasons), but that should not strip the kanban
-            # worker's completion/block/heartbeat surface.
+            # Non-empty worker policies retain the lifecycle handoff tools even
+            # when an assignee profile restricts its normal chat toolsets.
             effective_enabled_toolsets.append("kanban")
         for toolset_name in effective_enabled_toolsets:
             if validate_toolset(toolset_name):
@@ -1613,29 +1618,11 @@ def handle_function_call(
 
 
 # =============================================================================
-# Backward-compat wrapper functions
+# Backward-compat registry aliases
 # =============================================================================
 
-def get_all_tool_names() -> List[str]:
-    """Return all registered tool names."""
-    return registry.get_all_tool_names()
-
-
-def get_toolset_for_tool(tool_name: str) -> Optional[str]:
-    """Return the toolset a tool belongs to."""
-    return registry.get_toolset_for_tool(tool_name)
-
-
-def get_available_toolsets() -> Dict[str, dict]:
-    """Return toolset availability info for UI display."""
-    return registry.get_available_toolsets()
-
-
-def check_toolset_requirements() -> Dict[str, bool]:
-    """Return {toolset: available_bool} for every registered toolset."""
-    return registry.check_toolset_requirements()
-
-
-def check_tool_availability(quiet: bool = False) -> Tuple[List[str], List[dict]]:
-    """Return (available_toolsets, unavailable_info)."""
-    return registry.check_tool_availability(quiet=quiet)
+get_all_tool_names = registry.get_all_tool_names
+get_toolset_for_tool = registry.get_toolset_for_tool
+get_available_toolsets = registry.get_available_toolsets
+check_toolset_requirements = registry.check_toolset_requirements
+check_tool_availability = registry.check_tool_availability
