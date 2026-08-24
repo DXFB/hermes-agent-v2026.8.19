@@ -100,6 +100,23 @@ def _listener_pids_on_port(port: int) -> list:
     return pids
 
 
+async def _wait_port_free(port: int, timeout: float = 10.0, interval: float = 0.2) -> bool:
+    """Wait until nothing is LISTENing on ``port``.
+
+    Gateway restart races the previous Node bridge: systemd starts the new
+    process as soon as the old Python PID exits, but the WhatsApp port can
+    still be bound. Starting a second bridge then either dies on EADDRINUSE
+    or the poller hits ``Cannot connect to host 127.0.0.1:<port>``.
+    Bounded by iteration count so mocked ``asyncio.sleep`` cannot hang tests.
+    """
+    rounds = max(1, int(float(timeout) / float(interval)))
+    for _ in range(rounds):
+        if not _listener_pids_on_port(port):
+            return True
+        await asyncio.sleep(interval)
+    return not _listener_pids_on_port(port)
+
+
 def _kill_port_process(port: int) -> None:
     """Kill any process *listening* on the given TCP port (a stale bridge)."""
     try:
@@ -655,12 +672,30 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                     and running_hash == disk_hash
                                     and config_matches
                                 ):
-                                    print(f"[{self.name}] Using existing bridge (status: {bridge_status})")
-                                    self._mark_connected()
-                                    self._bridge_process = None  # Not managed by us
-                                    self._http_session = aiohttp.ClientSession()
-                                    self._poll_task = asyncio.create_task(self._poll_messages())
-                                    return True
+                                    # A dying leftover from the previous gateway can
+                                    # still answer /health once. Re-check after a
+                                    # beat; if it vanished, fall through and spawn.
+                                    await asyncio.sleep(0.3)
+                                    still_alive = False
+                                    try:
+                                        async with session.get(
+                                            f"http://127.0.0.1:{self._bridge_port}/health",
+                                            timeout=aiohttp.ClientTimeout(total=2)
+                                        ) as resp2:
+                                            if resp2.status == 200:
+                                                data2 = await resp2.json()
+                                                still_alive = data2.get("status") == "connected"
+                                    except Exception:
+                                        still_alive = False
+                                    if not still_alive:
+                                        print(f"[{self.name}] Existing bridge vanished during handshake, restarting")
+                                    else:
+                                        print(f"[{self.name}] Using existing bridge (status: {bridge_status})")
+                                        self._mark_connected()
+                                        self._bridge_process = None  # Not managed by us
+                                        self._http_session = aiohttp.ClientSession()
+                                        self._poll_task = asyncio.create_task(self._poll_messages())
+                                        return True
                                 stale_reason = (
                                     f"running={running_hash or 'unversioned'}, disk={disk_hash}"
                                     if running_hash != disk_hash
@@ -675,7 +710,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # Kill any orphaned bridge from a previous gateway run
             _kill_stale_bridge_by_pidfile(self._session_path)
             _kill_port_process(self._bridge_port)
-            await asyncio.sleep(1)
+            if not await _wait_port_free(self._bridge_port, timeout=10.0):
+                logger.warning(
+                    "[%s] Port %s still busy after killing stale bridge; starting anyway",
+                    self.name, self._bridge_port,
+                )
             
             # Start the bridge process in its own process group.
             # Route output to a log file so QR codes, errors, and reconnection
@@ -1330,6 +1369,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         while self._running:
             if not self._http_session:
                 break
+            if getattr(self, "_shutting_down", False):
+                break
             bridge_exit = await self._check_managed_bridge_exit()
             if bridge_exit:
                 print(f"[{self.name}] {bridge_exit}")
@@ -1355,6 +1396,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                if getattr(self, "_shutting_down", False):
+                    break
                 bridge_exit = await self._check_managed_bridge_exit()
                 if bridge_exit:
                     print(f"[{self.name}] {bridge_exit}")

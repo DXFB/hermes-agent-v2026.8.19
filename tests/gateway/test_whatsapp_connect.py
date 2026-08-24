@@ -491,3 +491,47 @@ class TestNoCredsPreflight:
         # but the fatal-error code is NOT the "not paired" one.
         assert result is False
         assert adapter._fatal_error_code != "whatsapp_not_paired"
+
+
+# ---------------------------------------------------------------------------
+# Port-free wait (gateway restart / :3000 race)
+# ---------------------------------------------------------------------------
+
+class TestWaitPortFree:
+    """The new-gateway vs leftover-bridge race on the WhatsApp port."""
+
+    @pytest.mark.asyncio
+    async def test_returns_immediately_when_port_is_free(self):
+        from plugins.platforms.whatsapp.adapter import _wait_port_free
+
+        with patch("plugins.platforms.whatsapp.adapter._listener_pids_on_port", return_value=[]):
+            ok = await _wait_port_free(3000, timeout=2.0, interval=0.2)
+        assert ok is True
+
+    @pytest.mark.asyncio
+    async def test_gives_up_after_bounded_rounds_when_busy(self):
+        from plugins.platforms.whatsapp.adapter import _wait_port_free
+
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        with patch("plugins.platforms.whatsapp.adapter._listener_pids_on_port", return_value=[99]), \
+             patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", side_effect=fake_sleep):
+            ok = await _wait_port_free(3000, timeout=1.0, interval=0.2)
+        assert ok is False
+        assert len(sleeps) == 5  # int(1.0/0.2) rounds
+
+    @pytest.mark.asyncio
+    async def test_poll_loop_stops_quietly_while_shutting_down(self):
+        adapter = _make_adapter()
+        adapter._running = True
+        adapter._shutting_down = True
+        adapter._bridge_process = None
+        adapter._http_session = MagicMock()
+        adapter._http_session.get = MagicMock(
+            side_effect=AssertionError("poll must not hit the bridge while shutting down")
+        )
+
+        await adapter._poll_messages()
