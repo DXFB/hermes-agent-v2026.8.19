@@ -1038,6 +1038,93 @@ def _classify_review_result(actions: List[str]) -> str:
     return "none"
 
 
+
+
+# Rough JSON lark to crack open a proposal block even when the model wraps
+# the array in stray prose, fences, or trailing commas.
+_JSON_LIST_START = re.compile(r"\[\s*\{")
+_JSON_LIST_END = re.compile(r"\}\s*\]")
+
+
+def _extract_report_proposals(
+    review_messages: List[Dict],
+) -> List[Dict]:
+    """Parse the ``----PROPOSAL_START--- ... ----PROPOSAL_END----`` JSON
+    out of the report-only fork's generated text.
+
+    Returns a list of proposal dicts, or ``[]`` when no parseable proposal
+    block was found.
+    """
+    if not review_messages:
+        return []
+    text_chunks: List[str] = []
+    for msg in review_messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        c = msg.get("content")
+        if isinstance(c, str):
+            text_chunks.append(c)
+        elif isinstance(c, list):
+            text_chunks.extend(
+                b.get("text", "") for b in c if isinstance(b, dict)
+            )
+    full_text = "\n".join(text_chunks)
+    if "----PROPOSAL_START---" not in full_text:
+        return []
+    block = full_text.split("----PROPOSAL_START---", 1)[1]
+    if "----PROPOSAL_END----" in block:
+        block = block.split("----PROPOSAL_END----", 1)[0]
+    start = _JSON_LIST_START.search(block)
+    end = _JSON_LIST_END.search(block)
+    if not start or not end or end.start() <= start.start():
+        logger.warning(
+            "Report-only review returned an unterminated proposal block."
+        )
+        return []
+    payload = block[start.start(): end.end()]
+    try:
+        parsed = json.loads(payload)
+    except (json.JSONDecodeError, TypeError):
+        cleaned = _json_repair_trailing_commas(payload)
+        try:
+            parsed = json.loads(cleaned)
+        except (json.JSONDecodeError, TypeError):
+            logger.warning(
+                "Report-only proposal block was not parseable JSON."
+            )
+            return []
+    if not isinstance(parsed, list):
+        return []
+    return [p for p in parsed if isinstance(p, dict)]
+
+
+def _json_repair_trailing_commas(payload: str) -> str:
+    """Remove trailing commas before each ``}``/``]``."""
+    return re.sub(r",\s*([}\]])", r"\1", payload)
+
+
+def _print_report_proposals(
+    agent: Any,
+    proposals: List[Dict],
+) -> None:
+    """Render proposals as a numbered menu."""
+    for i, p in enumerate(proposals, 1):
+        action = str(p.get("action", "update") or "update")
+        target = str(p.get("target", "memory") or "memory")
+        name = str(p.get("name", "") or "").strip()
+        preview = str(p.get("content_preview", "") or "").strip()
+        reason = str(p.get("reason", "") or "").strip()
+        label = action.upper()
+        part = f"  {i}. [{target}] {label}"
+        if name and target in ("skill", "skill_manage"):
+            part += f" '{name}'"
+        if preview:
+            part += f" \u2014 {preview}"
+        if reason:
+            part += f"\n     \u21b3 why: {reason[:160]}"
+        agent._safe_print(part)
+
+
 def _log_review_completion(usage: Dict[str, Any], result: str) -> None:
     """Emit a per-fork completion line so cost is visible where it is incurred."""
     logger.info(
@@ -1057,6 +1144,7 @@ def _run_review_in_thread(
     prompt: str,
     task_cfg: Optional[Dict[str, Any]] = None,
     review_run: Optional[_BackgroundReviewRun] = None,
+    report_only: bool = False,
 ) -> None:
     """Worker function executed in the background-review daemon thread.
 
@@ -1068,6 +1156,12 @@ def _run_review_in_thread(
     :func:`prepare_background_review_run`.  If a live turn bumps the
     cancel generation before this review reaches its first provider call,
     the review aborts without entering ``run_conversation()`` (#84423).
+
+    When ``report_only=True`` (the ``/refine --report`` path) the fork is
+    instructed to output a structured JSON proposal block instead of
+    calling any tools.  The parsed proposals are printed as a numbered
+    list and stored on ``agent._last_review_proposals`` for the CLI to
+    offer interactive acceptance.
     """
     if review_run is not None and review_run.cancel_requested.is_set():
         finish_background_review_run(agent, review_run)
@@ -1600,6 +1694,7 @@ def spawn_background_review_thread(
     focus: Optional[str] = None,
     task_cfg: Optional[Dict[str, Any]] = None,
     review_run: Optional[_BackgroundReviewRun] = None,
+    report_only: bool = False,
 ):
     """Build the review thread target and prompt for a background review.
 
@@ -1639,6 +1734,9 @@ def spawn_background_review_thread(
             f"{focus}"
         )
 
+    if report_only:
+        prompt += _REPORT_ONLY_PROMPT_SUFFIX
+
     def _target() -> None:
         _run_review_in_thread(
             agent,
@@ -1646,6 +1744,7 @@ def spawn_background_review_thread(
             prompt,
             task_cfg=task_cfg,
             review_run=review_run,
+            report_only=report_only,
         )
 
     return _target, prompt
@@ -1655,9 +1754,12 @@ __all__ = [
     "_MEMORY_REVIEW_PROMPT",
     "_SKILL_REVIEW_PROMPT",
     "_COMBINED_REVIEW_PROMPT",
+    "_REPORT_ONLY_PROMPT_SUFFIX",
     "is_background_review_enabled",
     "load_background_review_settings",
     "spawn_background_review_thread",
     "summarize_background_review_actions",
     "build_memory_write_metadata",
+    "_extract_report_proposals",
+    "_print_report_proposals",
 ]

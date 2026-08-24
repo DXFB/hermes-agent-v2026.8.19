@@ -1880,7 +1880,8 @@ class AIAgent:
         review_memory: bool = False,
         review_skills: bool = False,
         focus: Optional[str] = None,
-    ) -> None:
+        report_only: bool = False,
+    ) -> Optional[List[Dict]]:
         """Spawn the background memory/skill review thread.
 
         Thin wrapper — the heavy lifting lives in
@@ -1892,6 +1893,10 @@ class AIAgent:
         ``focus`` is optional user-supplied steering (from ``/refine``)
         appended to the review prompt — e.g. "save the deploy workflow as a
         skill". The automatic post-turn triggers never set it.
+
+        ``report_only`` (the ``/refine --report`` path) runs the fork
+        synchronously and stores the parsed proposals on ``self``.  Returns
+        the proposal list (or ``None`` on the background-thread path).
         """
         # A delegation subagent (``_delegate_depth > 0``) must not run the
         # automatic post-turn review. Subagents are ephemeral workers already
@@ -1901,42 +1906,48 @@ class AIAgent:
         # model and replays the whole conversation at premium rates, silently
         # inflating token cost (#85859). An explicit ``/refine`` (``focus`` set)
         # is a deliberate user request and still runs.
-        if focus is None and getattr(self, "_delegate_depth", 0) > 0:
-            return
+        if focus is None and not report_only and getattr(self, "_delegate_depth", 0) > 0:
+            return None
         # Explicit off-switch for automatic post-turn forks
         # (``auxiliary.background_review.enabled: false``). Manual ``/refine``
         # still works — same contract as zeroing the nudge intervals (#87250).
         # Load the task block once here and pass it into the spawn path so
         # aux routing does not re-read config.
         task_cfg = None
-        if focus is None:
+        if focus is None and not report_only:
             from agent.background_review import load_background_review_settings
             enabled, task_cfg = load_background_review_settings()
             if not enabled:
-                return
+                return None
         from agent.background_review import (
             finish_background_review_run,
             prepare_background_review_run,
             spawn_background_review_thread,
         )
         from tools.thread_context import propagate_context_to_thread
+        from agent.background_review import spawn_background_review_thread
+        from tools.thread_context import propagate_context_to_thread
 
-        review_run = prepare_background_review_run(self)
-        if review_run is None:
-            return
-        try:
-            target, _prompt = spawn_background_review_thread(
-                self,
-                messages_snapshot,
-                review_memory=review_memory,
-                review_skills=review_skills,
-                focus=focus,
-                task_cfg=task_cfg,
-                review_run=review_run,
-            )
-            # Carry the active profile into the review thread so MEMORY.md /
-            # skill review writes land in the right profile (#54937).
-            t = threading.Thread(
+        target, _prompt = spawn_background_review_thread(
+            self,
+            messages_snapshot,
+            review_memory=review_memory,
+            review_skills=review_skills,
+            focus=focus,
+            task_cfg=task_cfg,
+            report_only=report_only,
+        )
+        # Report-only mode: run synchronously so the caller can read
+        # ``self._last_review_proposals`` and offer interactive acceptance.
+        if report_only:
+            wrapped = propagate_context_to_thread(target)
+            wrapped()
+            return getattr(self, "_last_review_proposals", [])
+        # Normal (execute) mode: fire-and-forget background thread.
+        # Carry the active profile into the review thread so MEMORY.md / skill
+        # review writes land in the right profile (#54937).
+        t = threading.Thread(
+            target=propagate_context_to_thread(target),
                 target=propagate_context_to_thread(target),
                 daemon=True,
                 name="bg-review",
