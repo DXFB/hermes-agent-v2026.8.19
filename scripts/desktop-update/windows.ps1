@@ -1110,6 +1110,68 @@ try {
         exit $finalCode
     }
     $updateArgs = @("-m", "hermes_cli.main", "update", "--yes", "--gateway", "--force", "--branch", $Branch)
+
+    # -- 3a. Editable-install preflight (FAIL CLOSED on the dead-finder class) --
+    # The venv's editable install maps top-level packages (hermes_cli, gateway,
+    # ...) through a finder file that pins the checkout path it was installed
+    # from. When that checkout was a worktree that has since been deleted (a
+    # campaign lane, a PR branch), the finder still points at the dead path and
+    # every `python -m hermes_cli.main ...` dies before argparse with
+    #   ModuleNotFoundError: No module named 'hermes_cli'
+    # The update step then fails, the retry fails identically (it exists for
+    # the fresh-code/stale-memory boundary, not for a dead finder), and the
+    # Desktop relaunches on the old code with no actionable message. Probe the
+    # import BEFORE the update step and repair the finder in place when it is
+    # broken. The repair is the same editable reinstall `hermes update`
+    # performs on every update, so this is not a new mutation class -- it is
+    # the update's own dependency step, moved ahead of the update when the
+    # probe proves it is required. --no-deps keeps it to the finder rewrite
+    # (no dependency churn); the probe itself is no heavier than the
+    # --keep-stash probe below.
+    $probeOk = $false
+    try {
+        & $pythonExe -c "import hermes_cli" 2>$null | Out-Null
+        $probeOk = ($LASTEXITCODE -eq 0)
+    } catch {
+        $probeOk = $false
+    }
+    if (-not $probeOk) {
+        Write-HandoffLog "editable install probe failed; repairing editable install (pip install -e . --no-deps)"
+        Publish-UiProgress "Repairing Hermes install"
+        # `pip install -e .` resolves the tree it installs from the working
+        # directory, and this script inherits the Desktop's cwd (HERMES_HOME,
+        # not the install root) -- the same class posix.sh guards against.
+        $repair = $null
+        Push-Location -LiteralPath $InstallRoot
+        try {
+            $repair = Invoke-HermesStep $pythonExe @("-m", "pip", "install", "-e", ".", "--no-deps") "repair"
+        } catch {
+            Write-HandoffLog "editable repair threw: $($_.Exception.Message)"
+        } finally {
+            Pop-Location
+        }
+        if ($null -eq $repair -or $repair.Code -ne 0) {
+            $finalCode = 7
+            $finalMsg = "Update aborted: the Hermes install's Python environment is broken (hermes_cli cannot be imported and the editable reinstall failed). Run `hermes doctor` or reinstall Hermes."
+            Write-HandoffLog $finalMsg
+            exit $finalCode
+        }
+        # A repair that did not restore the import is still broken -- fail
+        # closed rather than running the update into the same wall.
+        try {
+            & $pythonExe -c "import hermes_cli" 2>$null | Out-Null
+            $probeOk = ($LASTEXITCODE -eq 0)
+        } catch {
+            $probeOk = $false
+        }
+        if (-not $probeOk) {
+            $finalCode = 7
+            $finalMsg = "Update aborted: the Hermes install's Python environment is still broken after repair (hermes_cli cannot be imported). Run `hermes doctor` or reinstall Hermes."
+            Write-HandoffLog $finalMsg
+            exit $finalCode
+        }
+        Write-HandoffLog "editable install repaired; update proceeding"
+    }
     # --keep-stash: never re-apply local source edits after the update (they
     # stay parked in git stash). Probe --help first: the flag ships with newer
     # backends and an unknown flag would abort argparse with exit 2, which
