@@ -1,4 +1,4 @@
-import { forceRedraw, useInput } from '@hermes/ink'
+import { forceRedraw, hardResetScreen, useInput } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
@@ -673,6 +673,25 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     if (isAction(key, ch, 'l')) {
       clearSelection()
       forceRedraw(terminal.stdout ?? process.stdout)
+
+      return
+    }
+
+    // Ctrl+T — hard screen reset (the strongest paint recovery: re-enters
+    // the alternate screen / ?1049h so the terminal reallocates its alt
+    // buffer, clearing garble a plain redraw can't). Like Ctrl+L this is a
+    // RAW key handler, so it fires INSTANTLY even while a turn is busy —
+    // which is the point: garble usually accumulates WHILE the model works
+    // (foreign writes to the shared TTY from live shell notifications), and
+    // a typed /hardreset would sit in the composer queue or risk
+    // interrupting the run. Touches only the terminal screen + renderer
+    // diff model; the React tree and the live turn are untouched. Ctrl+T
+    // chosen because it's fully unbound (Ctrl+O is voice, Ctrl+L is redraw,
+    // Ctrl+H is the backspace byte). The /hardreset slash command is an
+    // alias.
+    if (isAction(key, ch, 't')) {
+      clearSelection()
+      hardResetScreen(terminal.stdout ?? process.stdout)
 
       return
     }
