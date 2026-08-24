@@ -1,5 +1,6 @@
 import {
   forceRedraw,
+  hardResetScreen,
   type ScrollBoxHandle,
   setDimFallbackColor,
   useApp,
@@ -52,6 +53,7 @@ import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import { type GatewayRpc, type StateSetter, type TranscriptRow } from './interfaces.js'
 import { $overlayState, patchOverlayState } from './overlayStore.js'
+import { resolveHealIntervalMs, resolveHealMode } from './paintHeal.js'
 import { $goodVibesTick } from './petFlashStore.js'
 import { scrollWithSelectionBy } from './scroll.js'
 import { turnController } from './turnController.js'
@@ -564,6 +566,60 @@ export function useMainApp(gw: GatewayClient) {
       forceRedraw(stdout ?? process.stdout)
     }
   }, [dashboardFreshSessionId, stdout])
+
+  // ── Automatic paint-heal (render-corruption self-recovery) ───────────
+  // In alt-screen mode every frame is an INCREMENTAL diff; a full repaint
+  // only ever fires on a terminal resize. So if Ink's screen model
+  // desyncs even once — a cell the diff loop misses, a scroll the
+  // relative-cursor math mistracks (worse under tmux), or any FOREIGN
+  // write to the shared TTY (a live shell notification: compression
+  // notice, rate-limit warning, connect-failure banner, delegated-task
+  // feedback) — the corruption ACCUMULATES with nothing to clear it until
+  // the user manually resizes the terminal.
+  //
+  // This timer does that resize-grade recovery automatically, on every
+  // tick, idle OR busy (garble accumulates on a screen left mid-turn or
+  // scrolled while idle, not only during active render). The default is
+  // the SOFT heal, forceRedraw() — a resize-grade repaint IN PLACE that
+  // does NOT touch the terminal's alt-screen buffer, so it leaves tmux
+  // scrollback / copy-mode intact. Running it every ~20s keeps pace with
+  // paint decay without ever disturbing scroll. It is KEYLESS and
+  // occupies no keyboard shortcut (the manual hard reset is Ctrl+T /
+  // /hardreset; everyday redraw is Ctrl+L / /redraw).
+  //
+  // Two env knobs tune it, nothing hardcoded:
+  //   HERMES_TUI_HEAL_INTERVAL_MS  cadence in ms (default 20000, floor 2000)
+  //   HERMES_TUI_HEAL_MODE         'redraw' (default) | 'hardreset' | 'off'
+  // MODE=hardreset promotes the automatic heal to the strong ?1049h
+  // buffer swap (for hosts where only a full swap clears the garble, at
+  // the cost of tmux scrollback); MODE=off disables the automatic heal
+  // entirely (Ctrl+L, Ctrl+T, and the /redraw + /hardreset slash commands
+  // still work by hand).
+  useEffect(() => {
+    const HEAL_INTERVAL_MS = resolveHealIntervalMs(process.env.HERMES_TUI_HEAL_INTERVAL_MS)
+    const healMode = resolveHealMode(process.env.HERMES_TUI_HEAL_MODE)
+    const paintHeal =
+      healMode === 'off'
+        ? null
+        : healMode === 'hardreset'
+          ? hardResetScreen
+          : forceRedraw
+
+    if (!paintHeal) {
+      return
+    }
+
+    const healer = setInterval(() => {
+      // Paint heal on EVERY tick, idle OR busy. Soft forceRedraw is the
+      // default (tmux-scroll-safe); see the block comment above for the
+      // mode/interval env knobs.
+      paintHeal(stdout ?? process.stdout)
+    }, HEAL_INTERVAL_MS)
+
+    healer.unref?.()
+
+    return () => clearInterval(healer)
+  }, [stdout])
 
   useEffect(() => {
     if (ui.busy) {

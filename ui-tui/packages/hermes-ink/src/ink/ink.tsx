@@ -1358,6 +1358,36 @@ export default class Ink {
   }
 
   /**
+   * Escalation beyond forceRedraw: fully re-enter the alternate screen so
+   * the terminal reallocates its alt-screen buffer, discarding any polluted
+   * cells that survive an in-buffer erase. This is the strong ?1049h buffer
+   * swap behind Ctrl+T / the /hardreset slash command, for hosts where a
+   * plain redraw keeps failing (corruption recurring every few seconds). On
+   * the main screen (no alt buffer) it falls back to forceRedraw, already
+   * the strongest heal there.
+   */
+  hardResetScreen(): void {
+    if (!this.options.stdout.isTTY || this.isUnmounted || this.isPaused) {
+      return
+    }
+
+    if (!this.altScreenActive) {
+      // Main-screen has no alt buffer to swap; the ERASE+repaint of
+      // forceRedraw is already the strongest available heal there.
+      this.forceRedraw()
+
+      return
+    }
+
+    if (this.resizeSettleTimer !== null) {
+      clearTimeout(this.resizeSettleTimer)
+      this.resizeSettleTimer = null
+    }
+
+    this.reenterAltScreen()
+  }
+
+  /**
    * Mark the previous frame as untrustworthy for blit, forcing the next
    * render to do a full-damage diff instead of the per-node fast path.
    *
