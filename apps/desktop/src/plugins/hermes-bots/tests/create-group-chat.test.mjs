@@ -93,6 +93,42 @@ test('regression: Cmd+Shift+G keyboard shortcut opens New Group Chat dialog', ()
   )
 })
 
+// Regression: the shortcut effect must be declared AFTER activeSourceRoster.
+// The first version referenced activeSourceRoster.length in its deps array
+// above the `const activeSourceRoster = ...` initializer — a TDZ
+// ReferenceError that crashed BotsPane on mount. The source-contract test
+// below pins the ordering so a future move of the effect cannot silently
+// reintroduce the crash (a regex test cannot catch a runtime TDZ, but the
+// ordering invariant is exactly what keeps it out).
+test('regression: keydown effect is declared after activeSourceRoster (no TDZ)', () => {
+  const declIdx = pluginSource.indexOf('const activeSourceRoster = roster.filter')
+  const effectIdx = pluginSource.indexOf("addEventListener('keydown', handler)")
+  assert.ok(declIdx !== -1, 'activeSourceRoster declaration must exist')
+  assert.ok(effectIdx !== -1, 'keydown listener registration must exist')
+  assert.ok(
+    effectIdx > declIdx,
+    'keydown effect must be declared after activeSourceRoster — reading the deps array before the const initializer throws a TDZ ReferenceError'
+  )
+})
+
+// Regression: the global keydown listener must not hijack chords while the
+// user is typing (BotsPane is a docked pane, so the listener is global while
+// Bot Mode is on screen). Without the editable-target gate, Cmd+Shift+G would
+// fire the create dialog from the chat composer, settings inputs, or the
+// pane's own search box.
+test('regression: keydown shortcut ignores editable targets (composer/inputs)', () => {
+  assert.match(
+    pluginSource,
+    /isContentEditable/,
+    'shortcut must bail out when the event target is an editable element (INPUT/TEXTAREA/SELECT/contentEditable)'
+  )
+  assert.match(
+    pluginSource,
+    /tag === ['\"]INPUT['\"] \|\| tag === ['\"]TEXTAREA['\"]/,
+    'shortcut must skip INPUT and TEXTAREA targets so typing in the composer or search box is never hijacked'
+  )
+})
+
 // Discoverability: surface the shortcut next to the menu label so users can
 // find the parallel entry point when the Radix click path misfires.
 test('UX: New Group Chat menu item shows ⌘⇧G shortcut hint', () => {
