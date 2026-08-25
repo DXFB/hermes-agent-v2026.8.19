@@ -217,6 +217,19 @@ class WeComAdapter(BasePlatformAdapter):
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
         self._device_id = uuid.uuid4().hex
         self._last_chat_req_ids: Dict[str, str] = {}
+        # Official "thinking" bubble state (per chat): streamId + inbound req_id + last-keepalive ts
+        self._thinking_streams: Dict[str, Dict[str, Any]] = {}
+        # Per-chat keepalive asyncio tasks (independent 2.5s heartbeat)
+        self._thinking_keepalives: Dict[str, "asyncio.Task"] = {}
+        # Last finished stream per chat (for traceable message_id on send())
+        self._finished_streams: Dict[str, Dict[str, Any]] = {}
+        self.THINKING_KEEPALIVE_S = 2.5
+        self.MAX_THINKING_STREAMS = 64
+        # WeCom stream lifetime: server rejects updates after ~6 minutes
+        # (errcode 846608). Keepalives do NOT extend it. Use 330s for margin.
+        self.THINKING_STREAM_MAX_S = 330.0
+        # Opt-out switch: platforms.wecom.extra.thinking_bubble (default on).
+        self._thinking_bubble_enabled = bool(extra.get("thinking_bubble", True))
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -290,6 +303,16 @@ class WeComAdapter(BasePlatformAdapter):
             self._heartbeat_task = None
 
         self._fail_pending_responses(RuntimeError("WeCom adapter disconnected"))
+
+        # Tear down any open thinking bubbles' keepalive tasks so they don't
+        # leak across reconnects (the bubble itself dies with the connection;
+        # WeCom's own stream timeout cleans the client-side placeholder).
+        for ka in self._thinking_keepalives.values():
+            ka.cancel()
+        self._thinking_keepalives.clear()
+        self._thinking_streams.clear()
+        self._finished_streams.clear()
+
         await self._cleanup_ws()
 
         if self._http_client:
@@ -1434,6 +1457,18 @@ class WeComAdapter(BasePlatformAdapter):
         if not chat_id:
             return SendResult(success=False, error="chat_id is required")
 
+        # If a thinking bubble is open for this chat, replace it in place with
+        # the final content and SKIP the normal markdown (else WeCom shows the
+        # answer twice: once via the stream finish frame, once as markdown).
+        # message_id is the bare streamId — the only correlation key WeCom
+        # has for this reply; no synthetic uuid is fabricated.
+        if await self._finish_thinking(chat_id, content):
+            st = self._finished_streams.get(chat_id)
+            return SendResult(
+                success=True,
+                message_id=st["id"] if st else None,
+            )
+
         try:
             reply_req_id = self._reply_req_id_for_message(reply_to)
 
@@ -1557,8 +1592,164 @@ class WeComAdapter(BasePlatformAdapter):
         )
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-        """WeCom does not expose typing indicators in this adapter."""
-        del chat_id, metadata
+        """Open the official WeCom "thinking" bubble for this chat.
+
+        Protocol (mirrors the wecom-bridge SDK): send a ``stream`` frame with
+        ``finish=false`` and empty ``<think></think>`` content correlated to
+        the inbound req_id — WeCom renders it as a "thinking..." placeholder.
+        The same streamId is later finished by ``_finish_thinking`` when the
+        final response lands (send() replaces the bubble in place). An
+        independent 2.5s asyncio keepalive task re-arms the placeholder (same
+        as wecom-bridge's setInterval heartbeat) so WeCom doesn't show
+        "无结果" on long turns even when no tool runs. Best-effort: any
+        failure is swallowed.
+        """
+        reply_req_id = self._last_chat_req_ids.get(chat_id)
+        if not reply_req_id:
+            return
+        if not self._thinking_bubble_enabled:
+            return
+        st = self._thinking_streams.get(chat_id)
+        if st is not None:
+            return  # already open; its keepalive task is running
+
+        stream_id = f"stream_{uuid.uuid4().hex[:16]}"
+
+        async def _keepalive() -> None:
+            """Independent heartbeat — same role as bridge's setInterval.
+
+            Self-terminates when the stream exceeds its ~6min server lifetime
+            (further frames would be rejected anyway) or when finished.
+            """
+            deadline = time.monotonic() + self.THINKING_STREAM_MAX_S
+            while True:
+                await asyncio.sleep(self.THINKING_KEEPALIVE_S)
+                cur = self._thinking_streams.get(chat_id)
+                if cur is None or cur["id"] != stream_id:
+                    return  # finished or replaced
+                if time.monotonic() > deadline:
+                    return  # stream expired server-side; stop feeding frames
+                try:
+                    if self._ws and not self._ws.closed:
+                        await self._ws.send_json({
+                            "cmd": APP_CMD_RESPONSE,
+                            "headers": {"req_id": cur["req"]},
+                            "body": {"msgtype": "stream",
+                                     "stream": {"id": stream_id, "finish": False,
+                                                "content": "<think></think>"}},
+                        })
+                except Exception:
+                    pass  # transient ws hiccup; next tick retries
+
+        try:
+            await self._send_reply_request(
+                reply_req_id,
+                {"msgtype": "stream", "stream": {"id": stream_id, "finish": False,
+                                                 "content": "<think></think>"}},
+            )
+            self._thinking_streams[chat_id] = {"id": stream_id, "req": reply_req_id,
+                                               "ts": time.monotonic(),
+                                               "opened_at": time.monotonic()}
+            self._thinking_keepalives[chat_id] = asyncio.create_task(_keepalive())
+            while len(self._thinking_streams) > self.MAX_THINKING_STREAMS:
+                # Evict the STALEST chat by ts, stop its heartbeat and
+                # best-effort close its bubble first — silently dropping the
+                # entry would orphan an open placeholder until WeCom's own
+                # timeout ("无结果" state).
+                oldest = min(self._thinking_streams, key=lambda c: self._thinking_streams[c]["ts"])
+                stale = self._thinking_streams.pop(oldest)
+                ka = self._thinking_keepalives.pop(oldest, None)
+                if ka:
+                    ka.cancel()
+                try:
+                    if self._ws and not self._ws.closed:
+                        await self._ws.send_json({
+                            "cmd": APP_CMD_RESPONSE,
+                            "headers": {"req_id": stale["req"]},
+                            "body": {"msgtype": "stream",
+                                     "stream": {"id": stale["id"], "finish": True,
+                                                "content": "<think></think>"}},
+                        })
+                except Exception:
+                    pass  # best-effort; bubble degrades to WeCom's native timeout
+            logger.info("[%s] thinking bubble opened -> %s (%s)", self.name, chat_id, stream_id)
+        except Exception as e:
+            logger.debug("[%s] thinking bubble failed: %s", self.name, e)
+
+    def _abort_thinking(self, chat_id: str, notice_key: str) -> None:
+        """Close an open bubble with a localized notice (abort/timeout path).
+
+        Mirrors wecom-bridge: when a turn is aborted or times out, the bubble
+        must still land somewhere — replace it with the catalog notice text
+        instead of leaving the placeholder to rot into "无结果".
+        """
+        st = self._thinking_streams.pop(chat_id, None)
+        ka = self._thinking_keepalives.pop(chat_id, None)
+        if ka:
+            ka.cancel()
+        if st is None or not self._ws or self._ws.closed:
+            return
+        from agent.i18n import t
+        try:
+            self._ws.send_json({
+                "cmd": APP_CMD_RESPONSE,
+                "headers": {"req_id": st["req"]},
+                "body": {"msgtype": "stream",
+                         "stream": {"id": st["id"], "finish": True,
+                                    "content": t(f"gateway.busy_ack.{notice_key}")}},
+            })
+        except Exception:
+            pass
+
+    async def _finish_thinking(self, chat_id: str, content: str) -> bool:
+        """Close the open thinking bubble with finish=true (in-place replace).
+
+        Mirrors wecom-bridge exactly: the finish=true frame is fire-and-forget
+        (raw wsManager send, no ack wait — WeCom does NOT ack finish frames,
+        and awaiting one times out after the frame was already delivered,
+        which used to double-render: stream content + follow-up markdown).
+
+        Stream lifetime guard: a WeCom stream can only be updated for ~6
+        minutes after it opens (server-side; keepalives do NOT extend it —
+        errcode 846608). For turns longer than that the finish frame would be
+        silently dropped by the server, so we DON'T take the stream path at
+        all: return False and let send() deliver via normal markdown /
+        proactive send. The stale bubble is cancelled client-side (it will
+        show the native timeout state, same as official openclaw's expired-
+        stream fallback).
+
+        Returns True when a LIVE bubble existed and the finish frame was sent
+        (caller should then SKIP the normal markdown reply).
+        """
+        st = self._thinking_streams.pop(chat_id, None)
+        ka = self._thinking_keepalives.pop(chat_id, None)
+        if ka:
+            ka.cancel()
+        if st is None:
+            return False
+        # 6-minute stream lifetime guard (WeCom server-side limit).
+        if time.monotonic() - st["opened_at"] > self.THINKING_STREAM_MAX_S:
+            logger.warning(
+                "[%s] thinking stream %s exceeded %.0fs lifetime — skipping "
+                "finish frame (would be dropped); falling back to markdown",
+                self.name, st["id"], time.monotonic() - st["opened_at"])
+            return False
+        self._finished_streams[chat_id] = {"id": st["id"], "req": st["req"]}
+        body = {"msgtype": "stream", "stream": {"id": st["id"], "finish": True,
+                                                "content": content[:self.MAX_MESSAGE_LENGTH]}}
+        if not self._ws or self._ws.closed:
+            return False
+        try:
+            await self._ws.send_json({"cmd": APP_CMD_RESPONSE,
+                                      "headers": {"req_id": st["req"]},
+                                      "body": body})
+            logger.info("[%s] thinking bubble finished in-place -> %s (%s)",
+                        self.name, chat_id, st["id"])
+            return True
+        except Exception as e:
+            logger.warning("[%s] finish frame failed (%s); falling back to markdown",
+                           self.name, e)
+            return False
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
         """Return minimal chat info."""

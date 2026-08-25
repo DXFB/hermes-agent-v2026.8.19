@@ -10545,48 +10545,34 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 if start_ts:
                     elapsed_min = int((now - start_ts) / 60)
                     if elapsed_min > 0:
-                        status_parts.append(f"{elapsed_min} min elapsed")
+                        status_parts.append(t("gateway.busy_ack.status_elapsed", minutes=elapsed_min))
                 if max_iter:
-                    status_parts.append(f"iteration {iteration}/{max_iter}")
+                    status_parts.append(t("gateway.busy_ack.status_iteration", current=iteration, max=max_iter))
                 if current_tool:
-                    status_parts.append(f"running: {current_tool}")
+                    status_parts.append(t("gateway.busy_ack.status_running", tool=current_tool))
             except Exception:
                 pass
 
-        status_detail = f" ({', '.join(status_parts)})" if status_parts else ""
+        status_detail = (t("gateway.busy_ack.status_detail", parts=t("gateway.busy_ack.status_join", parts=", ".join(status_parts)))) if status_parts else ""
         if is_steer_mode:
             message = (
-                f"⏩ Steered into current run{status_detail}. "
-                f"Your message arrives after the next tool call."
+                t("gateway.busy_ack.steered", detail=status_detail)
             )
         elif is_redirect_mode:
             message = (
-                f"↪ Redirected current run{status_detail}. "
-                f"I'll adjust using your correction."
+                t("gateway.busy_ack.redirected", detail=status_detail)
             )
         elif is_queue_mode and demoted_for_subagents:
             # #30170 — explain the demotion so the user knows their
             # follow-up didn't accidentally kill the subagent and
             # discovers `/stop` as the explicit escape hatch.
-            message = (
-                f"⏳ Subagent working{status_detail} — your message is queued for "
-                f"when it finishes (use /stop to cancel everything)."
-            )
+            message = t("gateway.busy_ack.queued_subagent", detail=status_detail)
         elif is_queue_mode and demoted_for_compression:
-            message = (
-                f"⏳ Compressing context{status_detail} — your message is queued for "
-                f"when it finishes (use /stop to cancel everything)."
-            )
+            message = t("gateway.busy_ack.queued_compression", detail=status_detail)
         elif is_queue_mode:
-            message = (
-                f"⏳ Queued for the next turn{status_detail}. "
-                f"I'll respond once the current task finishes."
-            )
+            message = t("gateway.busy_ack.queued", detail=status_detail)
         else:
-            message = (
-                f"⚡ Interrupting current task{status_detail}. "
-                f"I'll respond to your message shortly."
-            )
+            message = t("gateway.busy_ack.interrupting", detail=status_detail)
 
         # First-touch onboarding: the very first time a user sends a message
         # while the agent is busy, append a one-time hint explaining the
@@ -29844,6 +29830,27 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 log_task.cancel()
             interrupt_monitor.cancel()
             _notify_task.cancel()
+
+            # WeCom thinking-bubble safety net: if this turn is unwinding
+            # without a final delivery (abort, timeout, exception), close any
+            # open bubble with a localized notice instead of leaving the
+            # placeholder to rot into WeCom's "无结果" state. Best-effort —
+            # mirrors wecom-bridge's turn_end finally block. When the turn DID
+            # deliver, the bubble was already finished in-place by send() and
+            # this is a no-op.
+            try:
+                _rh = result_holder[0] if result_holder[0] else {}
+                _delivered = bool(_rh.get("final_response"))
+                if not _delivered:
+                    _turn_adapter = self._adapter_for_source(source)
+                    _abort = getattr(_turn_adapter, "_abort_thinking", None)
+                    if callable(_abort):
+                        _notice = "aborted" if _rh.get("interrupted") else "timeout"
+                        await asyncio.get_running_loop().run_in_executor(
+                            None, _abort, source.chat_id, _notice,
+                        )
+            except Exception:
+                pass
 
             # Wait for stream consumer to finish its final edit
             if stream_task:
