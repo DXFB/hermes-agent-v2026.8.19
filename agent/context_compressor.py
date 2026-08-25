@@ -3325,6 +3325,17 @@ class ContextCompressor(ContextEngine):
         # strictly better than discarding context for a transient blip
         # (#29559, #25585). Independent of abort_on_summary_failure.
         self._last_summary_network_failure: bool = False
+        # Set when the summarizer produced no usable checkpoint at all: a
+        # well-formed response with empty content (see the guard in
+        # _generate_summary), or the auxiliary boundary's own "no usable
+        # response" terminal errors — None response / invalid response with
+        # missing or malformed choices (_validate_llm_response, #7264). All
+        # three shapes mean the provider is degraded/broken, not permanently
+        # misconfigured, so compress() must ABORT and preserve the session
+        # unchanged rather than drop the middle window for a placeholder
+        # marker (#94448). Retrying once the provider recovers is strictly
+        # better than destroying context.
+        self._last_summary_empty_content_failure: bool = False
         # retrying on the main model, record the failure so gateway /
         # CLI callers can still warn the user even though compression
         # succeeded.  Silent recovery would hide the broken config.
@@ -5075,6 +5086,7 @@ This compaction should PRIORITISE preserving all information related to the focu
             self._last_summary_error = None
             self._last_summary_auth_failure = False
             self._last_summary_network_failure = False
+            self._last_summary_empty_content_failure = False
             return self._with_summary_prefix(summary)
         except Exception as e:
             # ``call_llm`` raises ``RuntimeError`` for two very different cases:
@@ -5137,6 +5149,22 @@ This compaction should PRIORITISE preserving all information related to the focu
             # back to the main model instead of entering a 60-second cooldown.
             # See issue #18458.
             _is_streaming_closed = _is_connection_error(e)
+            # The empty-content guard above raises a RuntimeError with the
+            # first message below; the auxiliary boundary's own
+            # _validate_llm_response (#7264) raises the other two terminal
+            # "no usable response" shapes — a None response, or a response
+            # missing/malformed choices[0].message — once its own
+            # recovery/fallback has been exhausted. Distinguish all three
+            # from other RuntimeErrors (e.g. "no LLM provider configured",
+            # handled earlier) so a genuinely unusable response from a
+            # degraded provider is flagged for the abort path below instead
+            # of falling into the destructive generic-failure branch
+            # (#94448).
+            _is_empty_content = isinstance(e, RuntimeError) and (
+                "returned empty content" in _err_str
+                or "returned none response" in _err_str
+                or "returned invalid response" in _err_str
+            )
             # Authentication, permission, and exhausted-quota failures are NOT
             # transient or fixable by retrying the same request. Flag them so
             # compress() preserves the session instead of rotating into a
@@ -5244,6 +5272,8 @@ This compaction should PRIORITISE preserving all information related to the focu
             # the auth-failure carve-out; independent of abort_on_summary_failure.
             if _is_streaming_closed:
                 self._last_summary_network_failure = True
+            elif _is_empty_content:
+                self._last_summary_empty_content_failure = True
             logger.warning(
                 "Failed to generate context summary: %s. "
                 "Further summary attempts paused for %d seconds.",
@@ -7284,8 +7314,9 @@ This compaction should PRIORITISE preserving all information related to the focu
         self._last_compress_aborted = False
         self._last_compress_refused_would_grow = False
         self._last_compression_made_progress = False
-        # NOTE: do NOT reset _last_summary_auth_failure or
-        # _last_summary_network_failure here.  These flags are set by
+        # NOTE: do NOT reset _last_summary_auth_failure,
+        # _last_summary_network_failure, or _last_summary_empty_content_failure
+        # here.  These flags are set by
         # _generate_summary() on a terminal failure and are already cleared on
         # a successful summary.  Resetting them eagerly defeats the cooldown
         # protection: _generate_summary() returns None from the cooldown
@@ -7654,6 +7685,7 @@ This compaction should PRIORITISE preserving all information related to the focu
             self.abort_on_summary_failure
             or self._last_summary_auth_failure
             or self._last_summary_network_failure
+            or self._last_summary_empty_content_failure
         ):
             n_skipped = compress_end - compress_start
             self._last_summary_dropped_count = 0  # nothing actually dropped
@@ -7663,6 +7695,8 @@ This compaction should PRIORITISE preserving all information related to the focu
                 telemetry["failure_class"] = "summary_auth_failure"
             elif self._last_summary_network_failure:
                 telemetry["failure_class"] = "summary_network_failure"
+            elif self._last_summary_empty_content_failure:
+                telemetry["failure_class"] = "summary_empty_content_failure"
             else:
                 telemetry["failure_class"] = "summary_generation_aborted"
             # Roll back the self-heal rehydration so this aborted attempt is a
@@ -7687,6 +7721,15 @@ This compaction should PRIORITISE preserving all information related to the focu
                         "error — aborting compression. %d message(s) preserved "
                         "unchanged; the session was NOT rotated. This is "
                         "transient: retry with /compress once connectivity "
+                        "recovers, or continue the conversation as-is.",
+                        n_skipped,
+                    )
+                elif self._last_summary_empty_content_failure:
+                    logger.warning(
+                        "Summary generation failed with an empty response from "
+                        "the provider — aborting compression. %d message(s) "
+                        "preserved unchanged; the session was NOT rotated. This "
+                        "is transient: retry with /compress once the provider "
                         "recovers, or continue the conversation as-is.",
                         n_skipped,
                     )
