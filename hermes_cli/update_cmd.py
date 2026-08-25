@@ -5297,6 +5297,171 @@ def _surviving_gateway_pids_after_failed_restart():
         logger.debug("Could not probe for surviving gateways after update: %s", exc)
         return None
 
+
+_FRESH_RESTART_SUPERVISORS = frozenset({"systemd", "launchd", "service", "s6"})
+
+
+def _gateway_service_matches_profile(profile: str, service: object) -> bool:
+    """Match an exact gateway service/label to a profile.
+
+    Profile names must not be matched as substrings: ``foo`` must not claim
+    that ``hermes-gateway-foobar.service`` was already restarted.  These are
+    the service/label shapes produced by the existing systemd, launchd, and
+    s6 lifecycle implementations.
+    """
+    name = str(service).removesuffix(".service")
+    if profile == "default":
+        return name in {
+            "hermes-gateway",
+            "ai.hermes.gateway",
+            "gateway",
+            "gateway-default",
+        }
+    return name in {
+        f"hermes-gateway-{profile}",
+        f"ai.hermes.gateway-{profile}",
+        f"gateway-{profile}",
+    }
+
+
+def _gateway_restart_recovery_profiles(
+    plan, *, skip_profiles: set[str] | None = None
+) -> list[str]:
+    """Return supervised gateway profiles that a fresh process may restart.
+
+    The update inventory is captured before the checkout changes.  It is the
+    only safe source here: re-importing ``hermes_cli.gateway`` in the failing
+    interpreter is exactly what can raise the original ``ImportError``. Manual
+    gateways are intentionally excluded because no supervisor is available to
+    bring them back after a stop.
+    """
+    profiles: set[str] = set()
+    skip_profiles = skip_profiles or set()
+    try:
+        for runtime in getattr(plan, "runtimes", ()) or ():
+            if (
+                getattr(runtime, "kind", None) == "gateway"
+                and getattr(runtime, "supervisor", None) in _FRESH_RESTART_SUPERVISORS
+            ):
+                profile = getattr(runtime, "profile", None)
+                if isinstance(profile, str) and profile and profile not in skip_profiles:
+                    profiles.add(profile)
+    except Exception as exc:
+        logger.debug("Could not prepare fresh gateway restart profiles: %s", exc)
+    return sorted(profiles)
+
+
+def _recover_gateway_restart_after_abort(
+    plan, *, gateway_mode: bool, skip_profiles: set[str] | None = None
+) -> dict[str, list[str]]:
+    """Retry supervised gateway restarts from a clean Python process.
+
+    ``hermes update`` normally performs the fleet restart in the interpreter
+    that started before ``git pull``.  If that phase raises while importing the
+    new tree, a warning alone leaves the old gateway alive against new files on
+    disk.  The recovery boundary launches the existing per-profile
+    ``gateway restart`` command through a new interpreter, preserving its
+    platform-specific drain and service-manager logic without inheriting the
+    stale ``sys.modules`` graph.
+
+    Only profiles classified as supervisor-owned by the pre-update inventory
+    are handed off.  A manual gateway must remain running and be reported for
+    explicit operator action rather than being killed without a relaunch
+    authority.  The returned protocol is persisted in the update receipt so
+    operators can distinguish a spawn failure from a per-profile failure.
+    """
+    profiles = _gateway_restart_recovery_profiles(plan, skip_profiles=skip_profiles)
+    if not profiles:
+        return {"requested": [], "succeeded": [], "failed": []}
+
+    command = [
+        sys.executable,
+        "-m",
+        "hermes_cli.update_restart_recovery",
+        "--stdin",
+    ]
+    env = os.environ.copy()
+    env["HERMES_UPDATE_RESTART_RECOVERY"] = "1"
+    for marker in ("_HERMES_GATEWAY", "HERMES_GATEWAY", "HERMES_GATEWAY_MODE"):
+        env.pop(marker, None)
+
+    # A gateway-triggered update may run inside the gateway's systemd cgroup.
+    # Put the recovery process in a transient user scope before it asks systemd
+    # to restart that gateway, otherwise KillMode can terminate the recovery
+    # process together with the old service. If systemd-run is unavailable,
+    # fail closed rather than pretending the in-cgroup child is independent.
+    if gateway_mode and sys.platform == "linux":
+        systemd_run = shutil.which("systemd-run")
+        if not systemd_run:
+            logger.warning("Cannot isolate fresh gateway recovery from the gateway cgroup")
+            return {"requested": profiles, "succeeded": [], "failed": profiles}
+        command = [
+            systemd_run,
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--",
+            *command,
+        ]
+
+    kwargs = {
+        "input": json.dumps({"profiles": profiles}),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "check": False,
+        "env": env,
+        "timeout": max(120, 30 + 90 * len(profiles)),
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    try:
+        result = subprocess.run(command, **kwargs)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Fresh gateway restart recovery failed: %s", exc)
+        return {"requested": profiles, "succeeded": [], "failed": profiles}
+
+    if result.returncode != 0:
+        logger.warning("Fresh gateway restart recovery exited %s", result.returncode)
+        return {"requested": profiles, "succeeded": [], "failed": profiles}
+
+    try:
+        recovery_result = json.loads(result.stdout or "")
+        succeeded = recovery_result.get("succeeded")
+        failed = recovery_result.get("failed")
+    except (AttributeError, TypeError, ValueError):
+        logger.warning("Fresh gateway restart recovery returned invalid JSON")
+        return {"requested": profiles, "succeeded": [], "failed": profiles}
+
+    if (
+        not isinstance(succeeded, list)
+        or not isinstance(failed, list)
+        or any(not isinstance(profile, str) for profile in [*succeeded, *failed])
+        or set(succeeded) != set(profiles)
+        or failed
+    ):
+        logger.warning("Fresh gateway restart recovery returned incomplete profiles")
+        return {
+            "requested": profiles,
+            "succeeded": succeeded if isinstance(succeeded, list) else [],
+            "failed": failed if isinstance(failed, list) else profiles,
+        }
+
+    print(
+        "  ✓ Retried supervised gateway restart(s) in a fresh process: "
+        + ", ".join(profiles)
+    )
+    return {"requested": profiles, "succeeded": succeeded, "failed": []}
+
+
 def _warn_gateway_restart_phase_aborted(exc: BaseException, pids) -> None:
     """Print a recovery warning when the whole restart phase raised.
 
@@ -7453,6 +7618,13 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # needed to forward already-restarted units to
         # ``_finish_dashboard_update_cleanup`` (review on #83595).
         restarted_services: list = []
+        # Keep these restart bookkeeping collections defined even when the
+        # phase raises before its platform-specific imports initialize them.
+        # The abort recovery and the fleet reconciliation both consume the
+        # pre-update plan in that early-failure shape.
+        failed_or_stale_units: list = []
+        relaunched_profiles: list = []
+        externally_supervised_profiles: list = []
         # Same outside-the-try treatment: the post-restart fleet version
         # check consults killed_pids to decide whether to wait for
         # freshly-restarted gateways to settle, and the phase's except
@@ -8222,7 +8394,64 @@ def _cmd_update_impl(args, gateway_mode: bool):
             # its replacement was never verified — the same fail-open contract
             # this fix closes — so we must still fail closed on ``[]``.
             _surviving = _surviving_gateway_pids_after_failed_restart()
-            if _restart_phase_failure_is_incomplete(
+            _already_restarted_profiles = set(relaunched_profiles)
+            _already_restarted_profiles.update(externally_supervised_profiles)
+            for runtime in getattr(_pre_update_plan, "runtimes", ()) or ():
+                if getattr(runtime, "kind", None) != "gateway":
+                    continue
+                profile = getattr(runtime, "profile", None)
+                if not isinstance(profile, str):
+                    continue
+                if any(
+                    _gateway_service_matches_profile(profile, service)
+                    for service in restarted_services
+                ):
+                    _already_restarted_profiles.add(profile)
+            _recovery_result = _recover_gateway_restart_after_abort(
+                _pre_update_plan,
+                gateway_mode=gateway_mode,
+                skip_profiles=_already_restarted_profiles,
+            )
+            _recovery_profiles = list(_recovery_result.get("requested") or [])
+            _recovery_succeeded = set(_recovery_result.get("succeeded") or [])
+            _recovered = not _recovery_profiles or (
+                _recovery_succeeded == set(_recovery_profiles)
+                and not _recovery_result.get("failed")
+            )
+            if _recovery_succeeded:
+                relaunched_profiles.extend(
+                    profile
+                    for profile in sorted(_recovery_succeeded)
+                    if profile not in relaunched_profiles
+                )
+            _planned_gateway_runtimes = [
+                runtime
+                for runtime in getattr(_pre_update_plan, "runtimes", ()) or ()
+                if getattr(runtime, "kind", None) == "gateway"
+                and isinstance(getattr(runtime, "profile", None), str)
+            ]
+            _planned_gateway_profiles = {
+                runtime.profile for runtime in _planned_gateway_runtimes
+            }
+            _covered_gateway_profiles = _already_restarted_profiles | set(
+                _recovery_succeeded
+            )
+            _all_gateway_profiles_are_safe_to_recover = all(
+                runtime.profile in _already_restarted_profiles
+                or getattr(runtime, "supervisor", None) in _FRESH_RESTART_SUPERVISORS
+                for runtime in _planned_gateway_runtimes
+            )
+            _recovery_complete = bool(_planned_gateway_profiles) and (
+                _planned_gateway_profiles <= _covered_gateway_profiles
+                and _all_gateway_profiles_are_safe_to_recover
+                and (not _recovery_profiles or _recovered)
+            )
+            if _recovery_complete:
+                # The fresh child is the recovery terminal result. Leave the
+                # final fleet-version matrix below as the authoritative
+                # read-back before the update is declared successful.
+                gateway_fleet_restart_incomplete = False
+            elif _restart_phase_failure_is_incomplete(
                 _surviving, _pre_restart_gateway_pids
             ):
                 gateway_fleet_restart_incomplete = True
@@ -8238,8 +8467,13 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
                 record_gateway_restart(
                     restarted_services=restarted_services,
+                    relaunched_profiles=relaunched_profiles,
+                    externally_supervised_profiles=externally_supervised_profiles,
+                    killed_pids=sorted(killed_pids),
+                    failed_units=failed_or_stale_units,
                     incomplete=gateway_fleet_restart_incomplete,
                     phase_error=str(e),
+                    fresh_recovery=_recovery_result,
                 )
             except Exception:
                 pass
